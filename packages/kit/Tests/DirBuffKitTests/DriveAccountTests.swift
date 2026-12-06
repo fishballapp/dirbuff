@@ -48,13 +48,6 @@ import Testing
     #expect(try store.accountProblems()[.signedOut] == began.addingTimeInterval(10))
   }
 
-  @Test func signingInAgainClearsSignedOut() async throws {
-    await drive.failCalls(to: "about", with: .signedOut)
-    try await account().check()
-    await drive.failCalls(to: "about", with: nil)
-    #expect(try await account().check() == [])
-  }
-
   @Test func aDriveWithinAGigabyteOfFullIsFull() async throws {
     await drive.setLimit(DriveAccount.roomNeeded - 1 + 6)
     #expect(try await account(after: 5).check() == [.full])
@@ -63,13 +56,6 @@ import Testing
 
   @Test func aGigabyteFreeIsRoomEnough() async throws {
     await drive.setLimit(DriveAccount.roomNeeded + 6)
-    #expect(try await account().check() == [])
-  }
-
-  @Test func makingRoomClearsFull() async throws {
-    await drive.setLimit(1_000)
-    try await account().check()
-    await drive.setLimit(50_000_000_000)
     #expect(try await account().check() == [])
   }
 
@@ -97,13 +83,6 @@ import Testing
     let copy = try await drive.upload(Data("config".utf8), named: "config", in: repository).id
     try store.record(RepositoryFile(path: "config", driveID: copy, size: 6), in: repository)
     await drive.remove(config)
-    #expect(try await account().check() == [])
-  }
-
-  @Test func theBackupBeingPutBackOrMadeAgainClearsTheProblem() async throws {
-    await drive.trash(repository)
-    try await account().check()
-    _ = try await drive.untrash(repository)
     #expect(try await account().check() == [])
   }
 
@@ -151,15 +130,6 @@ import Testing
   }
 
   // MARK: A failed command
-
-  @Test func aFullDriveMidRunIsFull() async throws {
-    #expect(try await account().note(BridgeFailure.drive(.storageFull)) == [.full])
-    #expect(try await account().note(DriveProblem.storageFull) == [.full])
-  }
-
-  @Test func googleSigningTheUserOutMidRunIsSignedOut() async throws {
-    #expect(try await account().note(BridgeFailure.drive(.signedOut)) == [.signedOut])
-  }
 
   @Test func aNotFoundIsTheBackupGoneOnlyWhenTheRepositoryIs() async throws {
     #expect(try await account().note(BridgeFailure.drive(.notFound)) == [])

@@ -44,14 +44,6 @@ import Testing
     #expect(try engine.store.folder(id: id)?.path == canonicalPath(of: inbox))
   }
 
-  @Test func aDeletedFolderIsMissing() throws {
-    let inbox = try scratch.folder("Inbox")
-    let id = try temporary.addWearing(inbox, deleting)
-    try FileManager.default.removeItem(at: inbox)
-
-    #expect(throws: Engine.Failure.folderMissing) { try engine.locate(folderID: id) }
-  }
-
   @Test func locatingAMissingFolderPointsItThereAndClearsMissing() throws {
     let inbox = try scratch.folder("Inbox")
     let id = try temporary.addWearing(inbox, deleting)

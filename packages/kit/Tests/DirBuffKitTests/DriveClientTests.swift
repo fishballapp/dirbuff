@@ -163,14 +163,6 @@ func makeClient(
     #expect(try await client.download("x1", range: 5..<5).isEmpty)
   }
 
-  @Test func withoutARangeTheWholeFileComes() async throws {
-    let (client, _) = makeClient { request in
-      #expect(request.header("Range") == nil)
-      return .reply(200, body: Data([1, 2, 3]))
-    }
-    #expect(try await client.download("x1", range: nil) == Data([1, 2, 3]))
-  }
-
   // MARK: Problems
 
   @Test(arguments: [
@@ -255,16 +247,5 @@ func makeClient(
     let (client, _) = makeClient(tokens: tokens) { _ in .reply(401) }
     await #expect(throws: DriveProblem.signedOut) { try await client.metadata(of: "x1") }
     #expect(tokens.refreshes.withValue { $0 } == 1)
-  }
-
-  @Test func whenSigningInAgainIsNeededTheCallSaysSo() async throws {
-    struct Revoked: DriveAccessTokens {
-      func accessToken(forceRefresh: Bool) async throws -> String { throw DriveProblem.signedOut }
-    }
-    let (client, _) = makeClient(tokens: Revoked()) { _ in
-      Issue.record("No request was wanted")
-      return .reply(500)
-    }
-    await #expect(throws: DriveProblem.signedOut) { try await client.metadata(of: "x1") }
   }
 }

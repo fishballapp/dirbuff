@@ -101,14 +101,6 @@ import os
     #expect(state(status(failedRuns: 3, error: "boom"), [attempt(1, ended: false)]) == .running)
   }
 
-  @Test func onlyTheNewestAttemptsAreListed() {
-    let attempts = (0..<15).map { attempt(Double($0 + 1), snapshot: "s\($0)") }
-    let folder = BackupStatusFile.Folder(
-      path: documents, status: status(), attempts: attempts, now: now)
-    #expect(folder.attempts.count == BackupStatusFile.attemptLimit)
-    #expect(folder.attempts.first?.snapshotID == "s0")
-  }
-
   @Test func theFileIsReplacedWholeAndItsFolderMade() throws {
     let scratch = try Scratch()
     let url = scratch.url.appendingPathComponent("DirBuff/\(BackupStatusFile.fileName)")

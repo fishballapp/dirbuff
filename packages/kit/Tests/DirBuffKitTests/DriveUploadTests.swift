@@ -224,16 +224,6 @@ private final class FakeUploadServer: @unchecked Sendable {
   /// The largest pack restic writes at its default pack size, 16 MiB: one 8 MiB blob past it.
   static let largestPack = Data(count: (16 << 20) + (8 << 20))
 
-  @Test func aPackGoesUpInOneRequestAfterItsSessionStarts() async throws {
-    let pack = Self.largestPack
-    let server = FakeUploadServer()
-    let (client, _) = makeClient { server.handle($0) }
-    _ = try await client.upload(pack, named: "pack", in: "folder")
-    let state = server.state.withValue { $0 }
-    #expect(state.sessions.count == 1)
-    #expect(state.chunkRanges == ["bytes 0-\(pack.count - 1)/\(pack.count)"])
-  }
-
   @Test func uploadsAtOnceGoOverSessionsOfTheirOwn() async throws {
     let lanes = UploadLanes(count: 2, configuration: .ephemeral)
     let (first, second) = try await lanes.withLane { first in

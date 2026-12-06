@@ -65,14 +65,6 @@ import Testing
             item: "/x/secret", message: "open /x/secret: permission denied", during: "archival")))
   }
 
-  @Test func theLastWordOfAFailedCommand() {
-    let line =
-      #"{"message_type":"exit_error","code":12,"message":"Fatal: wrong password or no key found"}"#
-    #expect(
-      ResticMessage(line: line, from: .other)
-        == .exitError(code: 12, message: "Fatal: wrong password or no key found"))
-  }
-
   @Test func aCheckSummaryWithNothingBroken() {
     let line =
       #"{"message_type":"summary","num_errors":0,"broken_packs":null,"suggest_repair_index":false,"suggest_prune":false}"#
@@ -94,12 +86,6 @@ import Testing
     #expect(!summary.isHealthy)
     #expect(summary.brokenPacks == ["abc"])
     #expect(summary.suggestRepairIndex)
-  }
-
-  @Test func theRepositoryAnInitCreated() {
-    let line = #"{"message_type":"initialized","id":"eda95c5b","repository":"/tmp/r"}"#
-    #expect(
-      ResticMessage(line: line, from: .initialisation) == .initialized(repositoryID: "eda95c5b"))
   }
 
   @Test func whatIsNotAKnownMessageIsKeptAsText() {

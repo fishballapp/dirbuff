@@ -110,33 +110,6 @@ import Testing
     #expect(try entry(for: "gone") == nil)
   }
 
-  /// Walks a real folder both ways, a few times, and times them: only with
-  /// DIRBUFF_MEASURE_WALK=<folder>. The two must find the same.
-  @Test(.enabled(if: ProcessInfo.processInfo.environment["DIRBUFF_MEASURE_WALK"] != nil))
-  func measureTheWalks() throws {
-    let environment = ProcessInfo.processInfo.environment
-    let folder = try canonicalPath(
-      of: URL(fileURLWithPath: try #require(environment["DIRBUFF_MEASURE_WALK"])))
-    for round in 1...(Int(environment["DIRBUFF_MEASURE_ROUNDS"] ?? "") ?? 5) {
-      let clock = ContinuousClock()
-      var bulk: (timeMachineExcluded: [String], cloudOnly: [String]) = ([], [])
-      var fts = bulk
-      let bulkTime = clock.measure {
-        bulk = Exclusions.walk(folder, skippingNames: [], skippingPaths: [])
-      }
-      let ftsTime = clock.measure {
-        fts = FtsExclusionsWalk.walk(folder, skippingNames: [], skippingPaths: [])
-      }
-      var loads = [Double](repeating: 0, count: 3)
-      _ = getloadavg(&loads, 3)
-      print(
-        "measure: round \(round): bulk \(bulkTime), fts \(ftsTime), load \(loads[0]), "
-          + "found \(bulk.timeMachineExcluded.count) excluded, \(bulk.cloudOnly.count) cloud-only")
-      #expect(bulk.timeMachineExcluded.sorted() == fts.timeMachineExcluded.sorted())
-      #expect(bulk.cloudOnly.sorted() == fts.cloudOnly.sorted())
-    }
-  }
-
   private static func setAttribute(_ name: String, on path: String) throws {
     guard setxattr(path, name, "x", 1, 0, XATTR_NOFOLLOW) == 0 else {
       throw POSIXError(.init(rawValue: errno) ?? .EIO)

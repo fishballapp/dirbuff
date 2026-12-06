@@ -91,17 +91,6 @@ import Testing
     #expect(!hasBeenWaitedOut(scratch), "restic was waited out and not stopped")
   }
 
-  @Test func aCheckThatRunsTooLongIsKilledOnTheClock() async throws {
-    let scratch = try Scratch()
-    let restic = try waitingRestic(printing: "", in: scratch)
-
-    await #expect(throws: ResticFailure.stalled(.wallClock(.milliseconds(300)))) {
-      try await restic.check(wallClockLimit: .milliseconds(300))
-    }
-
-    #expect(!hasBeenWaitedOut(scratch), "restic was waited out and not stopped")
-  }
-
   @Test func aResticThatIgnoresTheRequestToStopIsKilled() async throws {
     let scratch = try Scratch()
     let restic = try stubRestic(

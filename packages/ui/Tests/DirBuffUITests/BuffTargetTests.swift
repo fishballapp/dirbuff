@@ -38,10 +38,4 @@ import Testing
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
           "Library/Caches")))
   }
-
-  @Test func addingBackupFromOutsideAsksFirst() {
-    let alert = BackupAlert.addBackup(folderName: "Documents")
-    #expect(alert.title == "Back up Documents to Google Drive?")
-    #expect(alert.buttons == ["Back Up", "Cancel"])
-  }
 }

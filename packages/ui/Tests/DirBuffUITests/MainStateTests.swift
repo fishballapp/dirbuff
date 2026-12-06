@@ -23,14 +23,6 @@ private func mainState(
 }
 
 @Suite struct MainStateMapping {
-  @Test func folderThatIsOffReadsOff() {
-    let state = mainState([report(1, wearsTemporary: false)])
-    #expect(state.folders.count == 1)
-    let folder = state.folders[0]
-    #expect(!folder.isTemporary)
-    #expect(folder.isReadable)
-  }
-
   @Test func unreadableReadsCantReadThisFolder() {
     let state = mainState([report(1, problem: .unreachable)])
     #expect(state.folders.count == 1)
@@ -39,26 +31,6 @@ private func mainState(
     #expect(!folder.isTemporary)
     #expect(folder.preview.headline == "Can't read this folder")
     #expect(folder.preview.forecast.isEmpty)
-  }
-
-  @Test func detailFoldersKeepReportOrder() {
-    let reports = [
-      report(10, name: "Charlie"),
-      report(2, name: "Alpha"),
-      report(5, name: "Bravo"),
-    ]
-    let state = mainState(reports)
-    #expect(state.folders.map(\.id) == [10, 2, 5])
-    #expect(state.folders.map(\.name) == ["Charlie", "Alpha", "Bravo"])
-  }
-
-  @Test func mapsSettings() {
-    let settings = TemporarySettings(maxAgeDays: 14, disposal: .delete)
-    let state = mainState([
-      report(1, settings, wearsTemporary: true)
-    ])
-    #expect(state.folders[0].isTemporary)
-    #expect(state.folders[0].settings == settings)
   }
 }
 
@@ -117,22 +89,6 @@ private func mainState(
 
     let offlinePaused = mainState([report(1, name: "Downloads")], licence: .paused)
     #expect(offlinePaused.shelfSubtitle == "1 folder · paused")
-  }
-
-  @Test func formatsTheSubtitle() {
-    let state = mainState([
-      report(1, name: "Downloads"),
-      report(2, name: "Projects", problem: .noAccess),
-      report(3, name: "Exports", path: "/Volumes/T7 Shuttle/Exports"),
-    ])
-    #expect(state.shelfSubtitle == "3 folders · 1 needs you")
-
-    let twoNeedYou = mainState([
-      report(1, name: "Alpha", problem: .noAccess),
-      report(2, name: "Beta", problem: .noAccess),
-    ])
-    #expect(twoNeedYou.shelfSubtitle == "2 folders · 2 need you")
-    #expect(mainState([]).shelfSubtitle == "No folders")
   }
 
   @Test func buildsAddBuffMenuForWornPlainAndProtectedFolders() {

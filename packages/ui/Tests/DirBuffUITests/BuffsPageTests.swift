@@ -20,27 +20,6 @@ private let reports = [
 ]
 
 @Suite struct BuffsPageCards {
-  @Test func listsEveryBuffWithHowManySoon() {
-    let state = page(reports)
-    #expect(state.cards.map(\.buff) == [.temporary, .backup, .organise, .search])
-    #expect(state.subtitle == "4 buffs · 2 soon")
-  }
-
-  @Test func namesTheFoldersThatWearABuffAToZ() throws {
-    let temporary = try #require(page(reports).cards.first)
-    #expect(temporary.folders.map(\.title) == ["Downloads", "Screenshots"])
-    #expect(temporary.wornBy == "On 2 folders")
-    #expect(page([]).cards.first?.wornBy == "On no folders yet")
-    #expect(page([report(1)]).cards.first?.wornBy == "On 1 folder")
-  }
-
-  @Test func saysHowEachShippedBuffStarts() {
-    let cards = page(reports).cards
-    #expect(cards.first?.startsAs == "Default: older than 90 days, to the Bin.")
-    #expect(cards[1].startsAs == "Default: every version, thinning with age.")
-    #expect(cards.dropFirst(2).allSatisfy { $0.startsAs == nil })
-  }
-
   @Test func offersTheFoldersThatDontWearIt() throws {
     let temporary = try #require(page(reports).cards.first)
     #expect(

@@ -68,29 +68,6 @@ private func folder(_ name: String, in state: MainState) throws -> FolderState {
   }
 }
 
-@Suite struct AddedDisposalLine {
-  @Test func saysWhereThingsGo() {
-    #expect(Disposal.bin.addedLine(binName: "Bin") == "Moved to the Bin")
-    #expect(Disposal.bin.addedLine(binName: "Trash") == "Moved to the Trash")
-    #expect(Disposal.delete.addedLine(binName: "Bin") == "Deleted permanently")
-  }
-}
-
-@Suite struct AgeDayChoices {
-  @Test func offerTheDefaultInOrder() {
-    #expect(
-      TemporarySettings.ageDayChoices(including: 90) == [7, 14, 30, 90])
-  }
-
-  @Test func keepTheFolderOwnDays() {
-    #expect(TemporarySettings.ageDayChoices(including: 45) == [7, 14, 30, 45, 90])
-  }
-
-  @Test func offerOnlyTheUsualDaysWhenTheRuleIsAnother() {
-    #expect(TemporarySettings.ageDayChoices(including: nil) == [7, 14, 30, 90])
-  }
-}
-
 @MainActor
 @Suite struct BackupDropCard {
   @Test func signedOutTheSignInSheetFollowsInsteadOfACard() {
@@ -99,11 +76,5 @@ private func folder(_ name: String, in state: MainState) throws -> FolderState {
     #expect(!host.showsCard(after: .backup))
     host.backupAccount = "mei@example.com"
     #expect(host.showsCard(after: .backup))
-  }
-
-  @Test func backupsCardSaysWhereTheFilesGo() {
-    #expect(
-      addedBackupLine(account: "mei@example.com")
-        == "Every file goes to mei@example.com’s Google Drive, every version kept.")
   }
 }

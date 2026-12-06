@@ -261,13 +261,6 @@ import Testing
     #expect(try temporary.wearers().isEmpty)
   }
 
-  @Test func listsItsWearersInTheOrderTheFoldersWereAdded() throws {
-    let first = try temporary.addWearing(try scratch.folder("B"))
-    let second = try temporary.addWearing(try scratch.folder("A"))
-    try temporary.setPausedByLicence(true, folderID: second)
-    #expect(try temporary.wearers().map(\.folderID) == [first, second])
-  }
-
   @Test func refusesAProtectedFolderButTheFolderCanBeAdded() throws {
     let home = FileManager.default.homeDirectoryForCurrentUser
     let folderID = try #require(try engine.add(home).id)

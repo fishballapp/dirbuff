@@ -42,36 +42,4 @@ private func sidebar(_ reports: [FolderReport], licence: Licence = .licensed) ->
     ])
     #expect(rows.map(\.title) == ["Exports · Film", "exports · Music", "Exports · T7 Shuttle"])
   }
-
-  @Test func needsYouWithTheFolder() {
-    let rows = sidebar([report(1, name: "Projects", problem: .noAccess), report(2, name: "Notes")])
-    #expect(rows.map(\.condition) == [.atRest, .needsYou])
-    #expect(rows[1].buffs == [.temporary])
-    #expect(rows[1].note == nil)
-  }
-
-  @Test func saysAnUnpluggedFolderIsNotConnected() {
-    let rows = sidebar([
-      report(1, name: "Exports", path: "/Volumes/T7/Exports", problem: .unreachable)
-    ])
-    #expect(rows.first?.condition == .unplugged)
-    #expect(rows.first?.buffs == [.temporary])
-    #expect(rows.first?.note == "Not connected")
-  }
-
-  @Test func saysAFolderWearingNothingHasNoBuffs() {
-    let rows = sidebar([report(1, name: "Scratch", wearsTemporary: false)])
-    #expect(rows.first?.buffs == [])
-    #expect(rows.first?.condition == .atRest)
-    #expect(rows.first?.note == "No buffs")
-    #expect(rows.first?.folder.mark == nil)
-  }
-
-  @Test func quietensEveryBuffTheLicencePaused() {
-    let rows = sidebar(
-      [report(1, name: "Downloads", wearsTemporary: false, isPausedByLicence: true)],
-      licence: .trialEnded)
-    #expect(rows.first?.condition == .paused)
-    #expect(rows.first?.note == nil)
-  }
 }

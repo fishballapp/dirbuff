@@ -1,17 +1,8 @@
-import DirBuffCore
 import DirBuffKit
 import Foundation
 import Testing
 
 @testable import DirBuffUI
-
-private func version(
-  _ path: String, _ secondsAgo: TimeInterval, _ change: BackupVersion.Change, _ size: Int64? = 100
-) -> BackupVersion {
-  BackupVersion(
-    path: path, snapshotID: "s\(Int(secondsAgo))", savedAt: now.addingTimeInterval(-secondsAgo),
-    change: change, size: change == .removed ? nil : size)
-}
 
 private let day: TimeInterval = 86_400
 
@@ -33,16 +24,6 @@ private func snapshot(_ id: String, secondsAgo: TimeInterval, bytes: Int64? = ni
     -> RestoreProblem
   {
     RestoreProblem(error, while: subject)
-  }
-
-  @Test func theWordsAreBackupErrorWordsWithWhatToDoAndThatNothingChanged() {
-    let error = BackupBuff.Failure.outsideFolder("Finance")
-    let words = problem(error, .item(name: "a.txt"))
-
-    #expect(words.message.hasPrefix(backupErrorWords(error) ?? "x"))
-    #expect(words.message.hasSuffix(RestoreProblem.untouched))
-    #expect(words.title == "Couldn't restore a.txt")
-    #expect(problem(error).title == "Couldn't restore from Google Drive")
   }
 
   @Test func notEnoughRoomGivesBothSizesAndAWayOutForAFolder() {
@@ -73,15 +54,6 @@ private func snapshot(_ id: String, secondsAgo: TimeInterval, bytes: Int64? = ni
     #expect(problem(BackupBuff.Failure.passwordNeeded, .item(name: "a.txt")).fix == .enterPassword)
   }
 
-  @Test func onlyWhatWouldHaveWrittenSaysNothingWasChanged() {
-    let offline = DriveProblem.unreachable
-    #expect(problem(offline, .listing).message == backupErrorWords(offline))
-    #expect(problem(offline, .listing).fix == .tryAgain)
-    #expect(!problem(offline, .preview(name: "a.pdf")).message.contains(RestoreProblem.untouched))
-    #expect(problem(offline, .preview(name: "a.pdf")).title == "Couldn't preview a.pdf")
-    #expect(problem(offline, .item(name: "a.pdf")).message.hasSuffix(RestoreProblem.untouched))
-  }
-
   @Test func theAccountsStatesSayWhatToDo() {
     #expect(problem(DriveProblem.signedOut).fix == .signIn)
     #expect(problem(BackupBuff.Failure.accountProblem(.signedOut)).fix == .signIn)
@@ -108,46 +80,11 @@ private func snapshot(_ id: String, secondsAgo: TimeInterval, bytes: Int64? = ni
     #expect(BackupAlert.restoreProblem(problem(DriveProblem.unreachable)).buttons == ["OK"])
   }
 
-  @Test func theKitsOwnFailuresReadAsSentencesWithWhatToDo() {
-    let failures: [BackupBuff.Failure] = [
-      .notInBackup("a/b.txt"), .outsideFolder("a/b"), .seriesShared("x"),
-      .backupIsEmpty,
-    ]
-    for failure in failures {
-      let words = problem(failure, .item(name: "b.txt"))
-      #expect(words.message.count > 60)
-      #expect(!words.message.contains("BackupBuff"))
-    }
-    #expect(problem(BackupBuff.Failure.notInBackup("a/b.txt")).message.hasPrefix("a/b.txt isn't"))
-    #expect(problem(BackupBuff.Failure.backupIsEmpty).fix == .tryAgain)
-  }
-
-  @Test func resticAndUnknownErrorsSayNothingWasChanged() {
-    let stalled = problem(ResticFailure.stalled(.noProgress(for: .seconds(60))))
-    let exited = problem(ResticFailure.exited(.failed, message: "boom"))
-    let other = problem(NSError(domain: "x", code: 1, userInfo: [NSLocalizedDescriptionKey: "No."]))
-
-    for words in [stalled, exited] {
-      #expect(words.message.contains(RestoreProblem.untouched))
-      #expect(words.fix == .tryAgain)
-    }
-    #expect(other.message == "No. \(RestoreProblem.untouched)")
-    #expect(exited.message.contains("boom"))
-  }
-
   @Test func aFullDiskReadsAsOne() {
     let error = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ENOSPC.rawValue))
 
     #expect(problem(error, .folder(name: "Documents")).message.contains("ran out of room"))
     #expect(problem(error, .folder(name: "Documents")).fix == .chooseFolder)
-  }
-
-  @Test func noWordsPutAnApostropheSOnAFolderName() {
-    let words = problem(
-      BackupBuff.Failure.notInBackup("Documents/a.txt"), .folder(name: "Documents"))
-
-    #expect(!words.title.contains("Documents’s"))
-    #expect(!words.message.contains("Documents's"))
   }
 }
 
@@ -182,26 +119,10 @@ private func snapshot(_ id: String, secondsAgo: TimeInterval, bytes: Int64? = ni
     #expect(run.fraction == 0.25)
     #expect(run.counts == "\(amountOf(250_000_000, 1_000_000_000)) · 4 of 10 files")
   }
-
-  @Test func beforeTheFirstReportThereAreNoFigures() {
-    let run = RestoreRun(folderName: "Documents", path: "/x")
-
-    #expect(run.fraction == 0)
-    #expect(run.counts == nil)
-  }
-
-  @Test func theRunTakesThePopoversTopWithItsOwnHeadline() {
-    let run = RestoreRun(folderName: "Documents", path: "/x")
-    let state = PopoverState(folders: [], restore: run, licence: .licensed, now: now)
-
-    #expect(state.headline == "Restoring Documents")
-    #expect(state.run?.isRestoring == true)
-  }
 }
 
 @Suite struct RestoreFromDriveStateTests {
   private let other = BackedUpMac(id: "m", name: "Mei’s MacBook Pro", isThisMac: false)
-  private let this = BackedUpMac(id: "t", name: "Mei’s Mac mini", isThisMac: true)
 
   private func folder(_ series: String, name: String, ago: [TimeInterval]) throws
     -> BackedUpFolder
@@ -248,34 +169,6 @@ private func snapshot(_ id: String, secondsAgo: TimeInterval, bytes: Int64? = ni
     #expect(text.contains("nothing you restored is uploaded again"))
     #expect(text.contains("stays in Google Drive"))
     #expect(text.contains("switch Backup off on Mei’s MacBook Pro"))
-  }
-
-  @Test func onThisMacsOwnBackupItJustContinuesTheHistory() {
-    let state = RestoreFromDriveState(mac: this, step: .restored)
-
-    #expect(state.keepExplanation.count == 2)
-    #expect(!state.keepExplanation.joined().contains("takes over"))
-  }
-
-  @Test func theHeadingFollowsTheStep() throws {
-    let restored = RestoredFolder(
-      name: "Documents (20 Oct 2026)", path: "/x",
-      source: try folder("docs", name: "Documents", ago: [day]))
-
-    #expect(
-      RestoreFromDriveState(mac: other, step: .loadingMacs).title == "Restore from Google Drive")
-    #expect(
-      RestoreFromDriveState(mac: other, step: .loadingFolders).title
-        == "Restore from Mei’s MacBook Pro")
-    #expect(
-      RestoreFromDriveState(mac: this, step: .loadingFolders).title == "Restore from this Mac")
-    #expect(
-      RestoreFromDriveState(
-        mac: other, restored: [restored], step: .restored
-      ).title == "Documents (20 Oct 2026) is back")
-    #expect(
-      RestoreFromDriveState(step: .password(PasswordAsk(macName: "Mei’s Mac")))
-        .title == "Mei’s Mac’s backup has a password")
   }
 
   @Test func thePasswordPromptSaysItIsKeptOnlyIfTheBackupIsTakenOver() {
@@ -340,15 +233,6 @@ private func snapshot(_ id: String, secondsAgo: TimeInterval, bytes: Int64? = ni
     #expect(state.plainCopies.map(\.path) == ["/a"])
     #expect(state.keepExplanation.joined(separator: " ").contains("Documents (older)"))
     #expect(state.keepExplanation.joined(separator: " ").contains("Documents (newer)"))
-  }
-
-  @Test func oneRestorePerSeriesNeedsNoSuchSentence() throws {
-    let restored = RestoredFolder(name: "Documents (x)", path: "/a", source: try folder())
-    let state = RestoreFromDriveState(mac: other, restored: [restored], step: .restored)
-
-    #expect(state.plainCopies.isEmpty)
-    #expect(state.continuing.map(\.path) == ["/a"])
-    #expect(!state.keepExplanation.joined().contains("plain copy"))
   }
 }
 

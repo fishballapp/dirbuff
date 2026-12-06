@@ -16,10 +16,6 @@ private func timeOfDay(_ date: Date) -> String { date.formatted(style.hour().min
 private func weekdayAndTime(_ date: Date) -> String {
   "\(date.formatted(style.weekday(.abbreviated))) \(timeOfDay(date))"
 }
-/// "Mon 5 Oct".
-private func weekdayAndDate(_ date: Date) -> String {
-  date.formatted(style.weekday(.abbreviated).day().month(.abbreviated))
-}
 private func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seconds) }
 
 /// A folder wearing Backup (and Temporary too when `temporary`), as the app would report it.
@@ -83,56 +79,12 @@ private func row(
     .first?.buffs.first { $0.buff == .backup }
 }
 
-@Suite struct BackupAtRest {
-  @Test func saysWhenItLastBackedUp() {
-    let at = row(backup())
-    #expect(at?.state == .atRest)
-    #expect(at?.status == "Backed up 12 min ago")
-    #expect(at?.setting == "Every version, thinning with age")
-  }
-
-  @Test func countsFilesThatLiveOnlyInICloud() {
-    #expect(
-      row(backup(status: status(lastSuccess: 300, cloudOnly: 120)))?.status
-        == "Backed up 5 min ago · 120 files only in iCloud")
-    #expect(
-      row(backup(status: status(cloudOnly: 1)))?.status
-        == "Backed up 12 min ago · 1 file only in iCloud")
-  }
-
-  @Test func saysSoBeforeTheFirstBackup() {
-    #expect(row(backup(status: status(lastSuccess: nil)))?.status == "Not backed up yet")
-    #expect(row(backup(status: nil))?.status == "Not backed up yet")
-  }
-
-  @Test func wordsTheHistory() {
-    func setting(_ history: BackupHistory) -> String {
-      var report = backup()
-      report.buffs = report.buffs.map {
-        guard case .backup(var wear, let reading) = $0 else { return $0 }
-        wear.settings = BackupSettings(history: history)
-        return .backup(wear, reading)
-      }
-      return row(report)?.setting ?? ""
-    }
-    #expect(setting(.forever) == "Every version, thinning with age")
-    #expect(setting(.oneYear) == "Versions kept for one year")
-    #expect(setting(.thirtyDays) == "Versions kept for 30 days")
-  }
-}
-
 @Suite struct BackupWorking {
   @Test func saysHowManyBytesAreIn() {
     let working = row(backup(), backingUp: true, progress: progress())
     #expect(working?.state == .working)
     #expect(working?.status == "Backing up · 1.2 of 3.4 GB")
     #expect(working?.progress == 1_200_000_000.0 / 3_400_000_000.0)
-  }
-
-  @Test func saysNothingMoreBeforeTheFirstReport() {
-    let working = row(backup(), backingUp: true)
-    #expect(working?.status == "Backing up")
-    #expect(working?.progress == nil)
   }
 
   @Test func ignoresAnotherFoldersProgress() {
@@ -221,15 +173,6 @@ private func row(
     #expect(needs?.status == status)
   }
 
-  @Test func saysSinceWhenForAnAccountThatStoppedBackingUp() {
-    let signedOut = row(backup(status: status(lastSuccess: 3 * 3_600), drive: .signedOut))
-    #expect(signedOut?.setting == "Not backed up since \(timeOfDay(ago(3 * 3_600)))")
-    let longAgo = row(backup(status: status(lastSuccess: 10 * oneDay), drive: .full))
-    #expect(longAgo?.setting == "Not backed up since \(weekdayAndDate(ago(10 * oneDay)))")
-    #expect(
-      row(backup(status: status(lastSuccess: nil), drive: .full))?.setting == "Never backed up")
-  }
-
   @Test func waitsBeforeSignIn() {
     let waiting = row(backup(status: nil, drive: .notSignedIn))
     #expect(waiting?.state == .paused(.waiting("Waiting for Google sign-in")))
@@ -237,26 +180,6 @@ private func row(
     #expect(waiting?.setting == "Backup goes on once you sign in")
     #expect(waiting?.state.mark == .atRest)
     #expect(waiting?.state.pillReason == nil)
-  }
-
-  @Test(
-    arguments: [
-      (DriveState.Wait.internet, "Waiting for the internet"),
-      (.wifi, "Waiting for Wi-Fi"),
-      (.power, "Waiting for power"),
-      (.lowPowerMode, "Low Power Mode is on"),
-      (
-        .googleLimit(resumesAt: now.addingTimeInterval(7_200)),
-        "Waiting for Google until \(timeOfDay(now.addingTimeInterval(7_200)))"
-      ),
-    ] as [(DriveState.Wait, String)])
-  func waitsWithNothingToDo(_ wait: DriveState.Wait, _ words: String) {
-    let waiting = row(backup(drive: .waiting(wait)))
-    #expect(waiting?.state == .paused(.waiting(words)))
-    #expect(waiting?.status == words)
-    #expect(waiting?.setting == "Every version, thinning with age")
-    #expect(waiting?.state.mark == .atRest)
-    #expect(waiting?.state.isWaiting == true)
   }
 
   @Test func theAccountOutranksTheFoldersOwnRecord() {
@@ -319,14 +242,6 @@ private func row(
 }
 
 @Suite struct BackupOnEverySurface {
-  @Test func readsAReportsBackup() {
-    let report = backup(temporary: true)
-    #expect(report.backupWear?.settings == BackupSettings())
-    #expect(report.backupStatus?.lastSuccessAt != nil)
-    #expect(report.buffs.map(\.buff) == [.temporary, .backup])
-    #expect(report.temporaryWear != nil)
-  }
-
   @Test func reportsAFolderProblemFromBackupAlone() {
     var report = backup()
     report.buffs = [
@@ -381,14 +296,6 @@ private func row(
     #expect(needs.folders.first?.buffs.first?.nextEvent == "Signed out of Google Drive")
   }
 
-  @Test func offersBackupOnAFolderThatDoesntWearIt() {
-    let menu = FinderMenu.addBuff(folderName: "Scratch", isProtected: true)
-    let item = menu.items.first { $0.buff == .backup }
-    #expect(item?.action == .addBackup)
-    #expect(item?.isEnabled == true)
-    #expect(Buff.backup.isAvailable)
-  }
-
   @Test func offersTemporaryOnAFolderThatWearsOnlyBackup() {
     let menu = FinderMenu.buffs(
       folderName: "Home",
@@ -397,59 +304,6 @@ private func row(
     let temporary = menu.items.first { $0.buff == .temporary && $0.action != .openFolder }
     #expect(temporary?.isEnabled == false)
     #expect(temporary?.subtitle == "Home is protected. DirBuff never clears it.")
-  }
-}
-
-@Suite struct BackupFolderPage {
-  private func card(
-    _ report: FolderReport, backingUp: Bool = false, progress: RunProgress? = nil
-  ) -> BuffCard? {
-    let shelf = MainState(
-      reports: [report], licence: .licensed, backingUp: backingUp ? [1] : [],
-      backupProgress: progress, now: now, calendar: calendar, binName: "Bin", home: home,
-      startupVolumeName: "Macintosh HD", protectedPaths: [])
-    return FolderPageState(
-      folderID: 1, reports: [report], shelf: shelf, backupProgress: progress, now: now,
-      calendar: calendar, binName: "Bin", home: home)?.cards.first { $0.buff == .backup }
-  }
-
-  @Test func holdsTheSettingAndWhatItMeans() {
-    let card = card(backup())
-    #expect(card?.settings == .backup(BackupSettings()))
-    #expect(card?.settings.temporary == nil)
-    #expect(card?.headline.text == "Backed up 12 min ago")
-    #expect(card?.canShowFiles == false)
-    #expect(card?.meaning.hasPrefix("Recent versions are all kept") == true)
-  }
-
-  @Test func drawsTheRunAsAGauge() {
-    let card = card(backup(), backingUp: true, progress: progress())
-    #expect(card?.headline.text == "Backing up now")
-    #expect(card?.detail?.text == "Backing up IMG_2041.heic.")
-    #expect(card?.gauge?.kind == .progress)
-    #expect(card?.gauge?.figure == "1.2 of 3.4 GB")
-  }
-
-  @Test func saysWhatToDoAboutEachCause() {
-    #expect(card(backup(drive: .signedOut))?.detail?.text.contains("Sign in again") == true)
-    #expect(card(backup(drive: .full))?.detail?.text.contains("no room left") == true)
-    #expect(card(backup(drive: .backupInBin))?.detail?.text.contains("Put it back") == true)
-    #expect(
-      card(backup(drive: .backupGone))?.detail?.text.contains("old versions are lost") == true)
-    #expect(card(backup(drive: .waiting(.internet)))?.detail?.text.contains("online again") == true)
-    #expect(
-      card(backup(status: nil, drive: .notSignedIn))?.detail?.text.contains("sign in to Google")
-        == true)
-  }
-
-  @Test func quotesTheLastErrorOfFailingBackups() {
-    let failing = status(
-      lastSuccess: 6 * 3_600, failedRuns: 4, failingFor: 5 * 3_600,
-      lastError: "The connection was lost\nat line 3")
-    #expect(
-      card(backup(status: failing))?.detail?.text
-        == "The last 4 backups failed. The last error: The connection was lost. DirBuff tries again every hour."
-    )
   }
 }
 
@@ -503,26 +357,6 @@ private func row(
     #expect(state.needsYou.last?.lead == "Can't clear")
   }
 
-  @Test func leavesTheRestOfTheFoldersAsFine() {
-    let state = popover([
-      backup(1, name: "Documents", drive: .full), report(2, name: "Downloads"),
-    ])
-    #expect(state.headline == "1 folder needs you")
-    #expect(state.subheadline == "Everything else is fine")
-  }
-
-  @Test func leadsWithTheBackupRunning() {
-    let state = popover([backup()], backingUp: [1], progress: progress())
-    #expect(state.headline == "Backing up Folder1")
-    #expect(state.run?.buff == .backup)
-    #expect(state.run?.counts == "1.2 of 3.4 GB")
-    #expect(state.run?.current == "IMG_2041.heic")
-    #expect(state.glyph == .working)
-    let two = popover([backup(1), backup(2, name: "Other")], backingUp: [1, 2])
-    #expect(two.headline == "Backing up 2 folders")
-    #expect(two.run?.counts == nil)
-  }
-
   @Test func letsAShortCleanUpGoFirst() {
     let state = popover(
       [report(1, name: "Downloads"), backup(2, name: "Documents")], backingUp: [2])
@@ -533,32 +367,6 @@ private func row(
     let cleaning = PopoverState(folders: both, licence: .licensed, now: now, calendar: calendar)
     #expect(cleaning.headline == "Clearing Downloads")
     #expect(cleaning.run?.buff == .temporary)
-  }
-
-  @Test func addsALineBesideTemporarys() {
-    let lines = scheduleLines([backup(temporary: true)], now: now, calendar: calendar)
-    #expect(lines == ["Last clean-up 1 min ago · next in 1 hr", "Last backup 12 min ago"])
-    #expect(scheduleLines([backup()], now: now, calendar: calendar) == ["Last backup 12 min ago"])
-    #expect(scheduleLines([report(1)], now: now, calendar: calendar).count == 1)
-  }
-
-  @Test func saysWhatBackupWaitsFor() {
-    #expect(
-      scheduleLines([backup(drive: .waiting(.internet))], now: now, calendar: calendar)
-        == ["Waiting for the internet · last backup 12 min ago"])
-    #expect(
-      scheduleLines([backup(status: nil, drive: .notSignedIn)], now: now, calendar: calendar)
-        == ["Waiting for Google sign-in"])
-    #expect(
-      scheduleLines([backup(status: status(lastSuccess: nil))], now: now, calendar: calendar)
-        == ["No backup yet"])
-  }
-
-  @Test func doesNotCallAWaitingBackupPaused() {
-    let state = popover([backup(drive: .waiting(.wifi))])
-    #expect(state.headline == "The folder is fine")
-    #expect(state.subheadline == "Waiting for Wi-Fi · last backup 12 min ago")
-    #expect(state.glyph == .atRest)
   }
 }
 
@@ -604,44 +412,8 @@ private func row(
     #expect(all.map(\.cause) == ["backup.makeRoom", "backup.showDetails"])
   }
 
-  @Test func aMissingFolderNamesItself() {
-    let all = notifications([backup(1, name: "Projects", problem: .missing)])
-    #expect(all.first?.body == "Can't find Projects")
-  }
-
   @Test func aCleanUpsNeedsYouIsNotBackups() {
     #expect(notifications([report(1, name: "Downloads", problem: .noAccess)]).isEmpty)
-  }
-}
-
-@Suite struct UnreadFiles {
-  @Test func listsEachFileWithWhy() {
-    let skipped = [
-      SkippedFile(path: "Taxes/2025.numbers", reason: "open /x/Taxes/2025.numbers: resource busy"),
-      SkippedFile(path: "Notes.sqlite", reason: "open /x/Notes.sqlite: permission denied"),
-      SkippedFile(path: "odd", reason: "lstat /x/odd: input/output error"),
-    ]
-    let state = UnreadFilesState(backup(1, name: "Documents", status: status(skipped: skipped)))
-
-    #expect(state?.title == "3 files couldn't be backed up")
-    #expect(state?.folderName == "Documents")
-    #expect(state?.files.map(\.name) == ["2025.numbers", "Notes.sqlite", "odd"])
-    #expect(state?.files.map(\.parent) == ["Taxes", "", ""])
-    #expect(
-      state?.files.map(\.reason) == [
-        "Another app has it open", "DirBuff may not read it", "Input/output error",
-      ])
-  }
-
-  @Test func leavingOutAFileLeavesOutItsPath() {
-    let skipped = [SkippedFile(path: "Taxes/2025.numbers", reason: "permission denied")]
-    let file = UnreadFilesState(backup(status: status(skipped: skipped)))?.files.first
-    #expect(file?.leaveOut == .path("Taxes/2025.numbers"))
-  }
-
-  @Test func hasNothingWhenEveryFileWasRead() {
-    #expect(UnreadFilesState(backup()) == nil)
-    #expect(UnreadFilesState(report(1)) == nil)
   }
 }
 

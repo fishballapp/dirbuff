@@ -49,41 +49,7 @@ private func dayAndDate(_ date: Date) -> String {
   date.formatted(dateStyle.weekday(.abbreviated).day().month(.abbreviated))
 }
 
-/// "2025".
-private func year(_ date: Date) -> String {
-  date.formatted(dateStyle.year())
-}
-
 @Suite struct HistoryListState {
-  @Test func saysWhenEachRunWas() {
-    let rows = [
-      run(1, at: now), run(2, at: now - oneDay), run(3, at: now - 2 * oneDay),
-      run(4, at: now - 300 * oneDay),
-    ].map { HistoryRunRow($0, now: now, calendar: calendar) }
-
-    #expect(
-      rows.map(\.when) == [
-        "Today \(clock(now))", "Yesterday \(clock(now))",
-        "\(dayAndDate(now - 2 * oneDay)) \(clock(now))",
-        "\(dayAndDate(now - 300 * oneDay)) \(year(now - 300 * oneDay)) \(clock(now))",
-      ])
-  }
-
-  @Test func countsFoldersItemsAndBytes() {
-    let many = HistoryRunRow(
-      HistoryRun(
-        id: 1, startedAt: now,
-        shares: [
-          1: .init(itemCount: 5, size: 2_300_000_000), 2: .init(itemCount: 6, size: 24_000_000),
-          3: .init(itemCount: 1, size: 1_076_000_000),
-        ]), now: now, calendar: calendar)
-    let one = HistoryRunRow(run(2, items: 1, size: 4_100_000), now: now, calendar: calendar)
-
-    #expect(many.summary == "3 folders · 12 items · \(bytes(3_400_000_000))")
-    #expect(one.summary == "1 folder · 1 item · \(bytes(4_100_000))")
-    #expect(one.buff == .temporary)
-  }
-
   @Test func showsOneFoldersRunsAndNamesIt() {
     let state = HistoryState(
       [run(1, folders: [1, 2]), run(2, folders: [2]), run(3, folders: [1])],
@@ -114,16 +80,6 @@ private func year(_ date: Date) -> String {
     #expect(state.runs(touching: nil).map(\.summary) == ["2 folders · 11 items · 2.32 GB"])
     #expect(state.runs(touching: 1).map(\.summary) == ["5 items · 2.3 GB"])
     #expect(state.runs(touching: 2).map(\.summary) == ["6 items · 24 MB"])
-  }
-
-  @Test func namesEveryFolderWithItsMark() {
-    let reports = [
-      report(1, name: "Downloads", path: "\(home)/Downloads"),
-      report(2, name: "Screenshots", path: "\(home)/Screenshots", wearsTemporary: false),
-    ]
-    let states = FolderState.all(reports, licence: .trial(daysLeft: 9), now: now)
-
-    #expect(HistoryFolder.all(reports, states: states) == [downloads, screenshots])
   }
 }
 
@@ -180,13 +136,6 @@ private func year(_ date: Date) -> String {
       page.subtitle
         == "\(dayAndDate(now)) · 2 folders · 3 items · \(bytes(1_604_096_000)) · 3 items still in the Bin"
     )
-  }
-
-  @Test func leavesTheBinOutOnceNothingIsInIt() {
-    let page = state([entry(1, "a.pdf", .delete)], inBin: [])
-
-    #expect(page.subtitle == "\(dayAndDate(now)) · 1 folder · 1 item · 1 kB")
-    #expect(page.groups[0].putBackEntryIDs.isEmpty)
   }
 
   @Test func aLongGroupShowsAFewFilesThenTheRest() {

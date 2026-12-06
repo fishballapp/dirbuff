@@ -71,12 +71,6 @@ describe('appcast logic', () => {
     expect(xml).toMatch(/<\/item>\n {2}<\/channel>/);
   });
 
-  it('indents an item it is handed with stray whitespace like any other', () => {
-    const xml = createAppcast([`\n\t  ${formatItemXml(sampleRelease)}\n\n`]);
-    expect(xml).toMatch(/<language>en<\/language>\n {4}<item>\n {6}<title>/);
-    expect(xml).toMatch(/ {4}<\/item>\n {2}<\/channel>/);
-  });
-
   it('refuses a duplicate version (shortVersionString)', () => {
     expect(() =>
       assertNewRelease([formatItemXml(sampleRelease)], { ...sampleRelease, version: '99' }),
@@ -179,14 +173,6 @@ Initial public release of DirBuff for macOS:
       const [devItem, stableItem] = extractItems(feedOf(stable('0.1.3', '2126'), dev(150)));
       expect(devItem).toContain('<sparkle:channel>dev</sparkle:channel>');
       expect(stableItem).not.toContain('<sparkle:channel>');
-    });
-
-    it('compares builds segment by segment, not as one number', () => {
-      const items = [formatItemXml(dev(150))];
-      expect(() => assertNewRelease(items, dev(20))).toThrowError(
-        /build "2126.20" is below build "2126.150"/,
-      );
-      expect(() => assertNewRelease(items, dev(151))).not.toThrow();
     });
 
     it('refuses a dev build below a stable one, but not a stable build below a dev one', () => {

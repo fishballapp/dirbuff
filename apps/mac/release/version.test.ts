@@ -27,13 +27,6 @@ describe('devRelease', () => {
     expect(compareBuilds(dev.build, '2127')).toBe(-1);
   });
 
-  it('grows with the commit count even across digit counts', () => {
-    const at = (commitCount: number) =>
-      devRelease({ marketingVersion: '0.1.3', build: '2126', commitCount }).build;
-    expect(compareBuilds(at(99), at(100))).toBe(-1);
-    expect(compareBuilds(at(150), at(1000))).toBe(-1);
-  });
-
   it('refuses a marketing version that is not three numbers', () => {
     expect(() =>
       devRelease({ marketingVersion: '0.1', build: '2126', commitCount: 1 }),

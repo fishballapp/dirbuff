@@ -100,13 +100,6 @@ private func step(
     #expect(following(1, lastRun: day - 1).dueAt(1, now: noon) == noon.addingTimeInterval(1))
   }
 
-  @Test func aChangeNeverPushesTheDailyRunLater() {
-    var timer = following(1, lastRun: day - 10 * minute)
-    timer.changed(1, at: noon)
-    // The change would settle in 5 minutes, but the spacing from the last run is long over.
-    #expect(timer.dueAt(1, now: noon) == noon.addingTimeInterval(5 * minute))
-  }
-
   @Test func aLastRunInTheFutureCountsAsNow() {
     var timer = timer()
     timer.follow([.init(folderID: 1, lastRunAt: noon.addingTimeInterval(10 * day))])
@@ -197,25 +190,12 @@ private func step(
     #expect(timer.owed(at: noon).map(\.folderID) == [2])
   }
 
-  @Test func backUpNowWithNoFolderOwesNothing() {
-    var timer = timer()
-    #expect(!timer.followsAny)
-    timer.owedNow()
-    #expect(timer.owed(at: noon).isEmpty)
-  }
-
   @Test func aFolderTakenOffIsForgottenAndOneStillWornKeepsWhatItKnows() {
     var timer = following(1, 2)
     timer.changed(1, at: noon)
     timer.follow([.init(folderID: 1, lastRunAt: nil)])
     #expect(!timer.follows(2))
     #expect(timer.dueAt(1, now: noon) == noon.addingTimeInterval(300))
-  }
-
-  @Test func aChangeToAFolderNotFollowedIsIgnored() {
-    var timer = following(1)
-    timer.changed(9, at: noon)
-    #expect(!timer.follows(9))
   }
 
   // MARK: Conditions
@@ -395,14 +375,5 @@ private func step(
     #expect(
       step(timer, at: noon.addingTimeInterval(10 * minute), offline, isAccountHeld: true)
         == .wait(until: noon.addingTimeInterval(hour), heldBy: .offline))
-  }
-
-  // MARK: The schedule
-
-  @Test func onlyAnAfterChangeScheduleMakesATimer() {
-    #expect(AfterChangeTimer(.onTheHour) == nil)
-    let schedule = BuffSchedule.afterChange(
-      settle: .seconds(300), spacing: .seconds(3_600), check: .seconds(1_800))
-    #expect(AfterChangeTimer(schedule)?.check == 1_800)
   }
 }

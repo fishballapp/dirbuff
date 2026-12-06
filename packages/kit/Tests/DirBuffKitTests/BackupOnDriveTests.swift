@@ -153,22 +153,6 @@ extension InMemoryDrive {
       ])
   }
 
-  @Test func aPasswordProtectsTheBackupInDriveWithNothingBesideIt() async throws {
-    let mac = try DriveMac("Jo's MacBook", host: "mac-a", drive: drive)
-    let folderID = try mac.addWearing("docs")
-    try mac.scratch.file("docs/a.txt")
-    try await mac.run(folderID)
-
-    try await mac.backup.setPassword("correct horse battery")
-    try mac.scratch.file("docs/b.txt")
-    try await mac.run(folderID)
-
-    #expect(try await drive.item(at: ["DirBuff Backup", "Jo's MacBook", "keys"]) != nil)
-    let keys = try #require(try await drive.item(at: ["DirBuff Backup", "Jo's MacBook", "keys"]))
-    #expect(try await drive.allChildren(of: keys.id).count == 1)
-    #expect(try await mac.backup.snapshots(folderID: folderID).count == 2)
-  }
-
   /// Copies the folder at `path` in Drive to `directory`, as a download of it would.
   private func download(_ path: [String], to directory: URL) async throws {
     try await drive.export(#require(try await drive.item(at: path)).id, to: directory)

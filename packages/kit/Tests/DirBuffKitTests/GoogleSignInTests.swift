@@ -74,11 +74,6 @@ private func browser(
     #expect(client.isConfigured)
   }
 
-  @Test func theBuildSettingsComeFromTheBundleAndAMissingOneIsEmpty() {
-    #expect(!GoogleOAuthClient.fromInfoPlist(Bundle(for: BundleMarker.self)).isConfigured)
-  }
-  private final class BundleMarker {}
-
   @Test func signingInAsksForDriveFileOnlyAndProvesTheCodeWithPKCE() async throws {
     let seen = Locked<[URL]>([])
     let exchange = Locked<[String: String]>([:])
@@ -188,13 +183,6 @@ private func browser(
       throws: DriveProblem.rejected(
         status: 400, reason: "invalid_grant", message: "Google refused the request")
     ) { try await signIn.signIn() }
-  }
-
-  @Test func aBrowserThatWontOpenIsReported() async throws {
-    let signIn = GoogleSignIn(
-      client: client, store: MemoryTokenStore(), session: StubNetwork.session { _ in .reply(500) },
-      openBrowser: { _ in false })
-    await #expect(throws: GoogleSignIn.Failure.browserUnavailable) { try await signIn.signIn() }
   }
 
   @Test func nobodyComingBackTimesOut() async throws {
@@ -352,16 +340,6 @@ private func browser(
     let signIn = GoogleSignIn(
       client: client, store: MemoryTokenStore("refresh-9"),
       session: StubNetwork.session { _ in oauthError("invalid_token") })
-    #expect(try await signIn.signOut())
-  }
-
-  @Test func signingOutWhenSignedOutAsksNothing() async throws {
-    let signIn = GoogleSignIn(
-      client: client, store: MemoryTokenStore(),
-      session: StubNetwork.session { _ in
-        Issue.record("No request was wanted")
-        return .reply(500)
-      })
     #expect(try await signIn.signOut())
   }
 

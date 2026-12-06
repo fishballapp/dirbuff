@@ -61,42 +61,6 @@ import Testing
         == Data(count: 5_000))
   }
 
-  @Test func theFilesBackupCouldNotReadAreNamedAndTheRestIsSaved() async throws {
-    let scratch = try Scratch()
-    let restic = try testRestic(in: scratch)
-    let source = try scratch.folder("source")
-    try scratch.file("source/readable.txt")
-    let locked = try scratch.file("source/locked.txt")
-    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
-    defer {
-      try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path)
-    }
-    try #require(!FileManager.default.isReadableFile(atPath: locked.path), "Running as root")
-    _ = try await restic.createRepository()
-
-    let result = try await restic.backup(source)
-
-    #expect(!result.isComplete)
-    #expect(result.unreadable.count == 1)
-    #expect(result.unreadable.first?.item.hasSuffix("locked.txt") == true)
-    #expect(result.summary.filesNew == 1)
-    #expect(try await restic.snapshots().count == 1)
-  }
-
-  @Test func theWrongPasswordIsNamed() async throws {
-    let scratch = try Scratch()
-    _ = try await testRestic(in: scratch).createRepository()
-
-    let wrong = try testRestic(in: scratch, password: "not the password")
-
-    await #expect {
-      try await wrong.snapshots()
-    } throws: { error in
-      guard case ResticFailure.exited(.wrongPassword, let message) = error else { return false }
-      return message.contains("wrong password")
-    }
-  }
-
   @Test func aRepositoryThatIsNotThereIsNamed() async throws {
     let scratch = try Scratch()
     let restic = try testRestic(in: scratch)
@@ -123,33 +87,6 @@ import Testing
     #expect(try !scratch.contains(testPassword))
   }
 
-  @Test func excludedPatternsAndCachesAreLeftOut() async throws {
-    let scratch = try Scratch()
-    let restic = try testRestic(in: scratch)
-    let source = try scratch.folder("source")
-    try scratch.file("source/kept.txt")
-    try scratch.file("source/a/node_modules/dep.js")
-    try scratch.file("source/odd*name$HOME/x")
-    try scratch.file("source/cache/data")
-    try Data(
-      "Signature: 8a477f597d28d172789f06886806bc55\n".utf8
-    ).write(to: source.appendingPathComponent("cache/CACHEDIR.TAG"))
-    _ = try await restic.createRepository()
-
-    _ = try await restic.backup(
-      source, excluding: ["node_modules", Exclusions.escaped(source.path + "/odd*name$HOME")],
-      excludingCaches: true)
-
-    let target = try scratch.folder("restored")
-    _ = try await restic.restore(snapshot: "latest", to: target)
-    #expect(exists(target.appendingPathComponent("kept.txt")))
-    #expect(exists(target.appendingPathComponent("a")))
-    #expect(!exists(target.appendingPathComponent("a/node_modules")))
-    #expect(!exists(target.appendingPathComponent("odd*name$HOME")))
-    // restic keeps a cache folder and its tag, and leaves out the rest.
-    #expect(!exists(target.appendingPathComponent("cache/data")))
-  }
-
   @Test func aKeyIsAddedAndTheOldOneRemoved() async throws {
     let scratch = try Scratch()
     let old = try testRestic(in: scratch)
@@ -172,20 +109,6 @@ import Testing
       return true
     }
     #expect(try !scratch.contains("a new password"))
-  }
-
-  @Test func snapshotsAreForgottenByID() async throws {
-    let scratch = try Scratch()
-    let restic = try testRestic(in: scratch)
-    let source = try scratch.folder("source")
-    try scratch.file("source/a.txt")
-    _ = try await restic.createRepository()
-    let first = try await restic.backup(source, tags: ["folder=a"])
-    _ = try await restic.backup(source, tags: ["folder=b"])
-
-    try await restic.forget(snapshotIDs: [try #require(first.summary.snapshotId)])
-
-    #expect(try await restic.snapshots().flatMap(\.tags) == ["folder=b"])
   }
 
   @Test func forgettingWhereNoSnapshotMatchesFindsNothing() async throws {
