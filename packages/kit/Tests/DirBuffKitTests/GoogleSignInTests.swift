@@ -151,7 +151,10 @@ private func browser(
         return tokenJSON()
       },
       openBrowser: browser { _ in "code=forged&state=not-ours" })
-    await #expect(throws: DriveProblem.self) { try await signIn.signIn() }
+    await #expect(
+      throws: DriveProblem.rejected(
+        status: 0, reason: nil, message: "The redirect wasn't an answer to this sign-in")
+    ) { try await signIn.signIn() }
     #expect(!exchanged.withValue { $0 })
   }
 
@@ -170,7 +173,10 @@ private func browser(
       client: client, store: MemoryTokenStore(),
       session: StubNetwork.session { _ in tokenJSON(refresh: nil) },
       openBrowser: browser { "code=c&state=\($0)" })
-    await #expect(throws: DriveProblem.self) { try await signIn.signIn() }
+    await #expect(
+      throws: DriveProblem.rejected(
+        status: 200, reason: nil, message: "Google gave no refresh token")
+    ) { try await signIn.signIn() }
   }
 
   @Test func googleRefusingTheCodeIsRejectedWithItsReason() async throws {

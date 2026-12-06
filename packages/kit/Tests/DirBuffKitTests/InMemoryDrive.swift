@@ -51,8 +51,8 @@ actor InMemoryDrive: DriveFiles {
 
   /// The bytes in the file change behind the app's back, its size kept.
   func corrupt(_ id: DriveFileID) {
-    guard let count = files[id]?.data.count else { return }
-    files[id]?.data = Data((0..<count).map { _ in UInt8.random(in: 0...255) })
+    guard let data = files[id]?.data else { return }
+    files[id]?.data = Data(data.map { $0 ^ 0xFF })
   }
 
   /// The user puts the file, and what is in it, in the Bin.

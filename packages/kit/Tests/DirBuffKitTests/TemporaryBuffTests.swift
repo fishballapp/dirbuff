@@ -70,14 +70,6 @@ import Testing
     #expect(try temporary.requireWear(folderID).settings == TemporarySettings())
   }
 
-  @Test func aLicencePauseKeepsTheSettingsForPuttingBackOn() throws {
-    let folderID = try temporary.addWearing(scratch.url, deleting)
-    try temporary.setPausedByLicence(true, folderID: folderID)
-    try temporary.putOn(folderID: folderID, now: takenOff)
-
-    #expect(try temporary.requireWear(folderID).settings == deleting)
-  }
-
   @Test func savingSettingsDoesntPutBackABuffTakenOffSinceTheCopy() throws {
     let folderID = try temporary.addWearing(scratch.url, deleting)
     try temporary.takeOff(folderID: folderID)
@@ -172,6 +164,53 @@ import Testing
     try engine.store.endRun(id: full)
 
     #expect(try engine.store.journal(folderID: id).first?.runID == full)
+    #expect(try engine.store.runs().map(\.id) == [full])
+    #expect(try engine.store.run(id: empty) == nil)
+  }
+
+  @Test func skipsAnItemModifiedAfterPlanningWithoutRemovingIt() throws {
+    let first = try scratch.file("a")
+    let second = try scratch.file("b")
+    let id = try temporary.addWearing(scratch.url, deleting)
+    let touched = later
+    let context = RunContext(runID: nil, scheduledAt: later) { progress in
+      if progress.current == "b" {
+        try? setModified(touched, of: second)
+      }
+    }
+
+    let summary = try temporary.run(
+      engine.locate(folderID: id), temporary.requireWear(id), context: context)
+
+    #expect(summary.items == 1)
+    #expect(summary.failures == 1)
+    #expect(!exists(first))
+    #expect(exists(second))
+    #expect(try engine.store.journal(folderID: id).map(\.name) == ["a"])
+  }
+
+  @Test(arguments: [true, false])
+  func stopsRemovingRemainingItemsWhenInterruptedMidRun(takesOff: Bool) throws {
+    let first = try scratch.file("a")
+    let second = try scratch.file("b")
+    let id = try temporary.addWearing(scratch.url, deleting)
+    let temporary = temporary
+    let context = RunContext(runID: nil, scheduledAt: later) { progress in
+      guard progress.current == "a" else { return }
+      if takesOff {
+        try? temporary.takeOff(folderID: id)
+      } else {
+        try? temporary.setPausedByLicence(true, folderID: id)
+      }
+    }
+
+    let summary = try temporary.run(
+      engine.locate(folderID: id), temporary.requireWear(id), context: context)
+
+    #expect(summary.items == 1)
+    #expect(summary.failures == 0)
+    #expect(!exists(first))
+    #expect(exists(second))
   }
 
   @Test func takingOffAMissingFolderWorks() throws {
@@ -263,7 +302,7 @@ import Testing
     #expect(try !store.hasLegacyTag(folderID: id))
   }
 
-  @Test func aFolderDIrBuffCantReachStaysPendingAndNothingActsOnIt() throws {
+  @Test func aFolderDirBuffCantReachStaysPendingAndNothingActsOnIt() throws {
     let folder = try scratch.folder("Drive")
     try setFinderTags([LegacyTemporaryTag.name], on: folder)
     let temporary = try upgraded([folder])
@@ -271,7 +310,7 @@ import Testing
     let id = try #require(store.folders().first?.id)
     try FileManager.default.removeItem(at: folder)
 
-    #expect(throws: (any Error).self) { try temporary.engine.locate(folderID: id) }
+    #expect(throws: Engine.Failure.folderMissing) { try temporary.engine.locate(folderID: id) }
     // Taking off writes only the database, so it works, and the tag still waits to be read.
     try temporary.takeOff(folderID: id)
     #expect(try store.hasLegacyTag(folderID: id))

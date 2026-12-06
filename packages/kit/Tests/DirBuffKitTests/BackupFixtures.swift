@@ -5,6 +5,16 @@ import os
 
 @testable import DirBuffKit
 
+/// Fixed instant used by tests whose dates don't need to match the host clock.
+let fixtureNow = Date(timeIntervalSince1970: 1_800_000_000)
+
+/// Gregorian UTC calendar for day-boundary assertions independent of the runner's zone.
+let utcCalendar: Calendar = {
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = .gmt
+  return calendar
+}()
+
 /// A Keychain of its own for each test: the real one is tested by `SystemTests`.
 struct TestKeychain: BackupKeychain {
   private let stored = OSAllocatedUnfairLock<[BackupKeychainSlot: String]>(initialState: [:])
@@ -52,7 +62,7 @@ struct BackupFixture {
   }
 
   @discardableResult
-  func run(_ folderID: Int64, at date: Date = Date(), runID: Int64? = nil) async throws
+  func run(_ folderID: Int64, at date: Date = fixtureNow, runID: Int64? = nil) async throws
     -> RunSummary
   {
     try await backup.run(

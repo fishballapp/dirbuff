@@ -48,6 +48,86 @@ import Testing
     #expect(answer.hasPrefix("HTTP/1.1 200 OK"))
   }
 
+  @Test func readsBackToBackRequestsAndReturnsNilOnCleanClose() async throws {
+    let wire =
+      "POST /data/file?create=true HTTP/1.1\r\n"
+      + "Host: localhost\r\n"
+      + "Content-Length: 5\r\n\r\n"
+      + "hello"
+      + "GET /locks/ HTTP/1.1\r\n"
+      + "Connection: close\r\n\r\n"
+    let requests = try await Self.readAll(from: wire)
+
+    #expect(requests.count == 2)
+    #expect(requests[0].method == "POST")
+    #expect(requests[0].path == "/data/file")
+    #expect(requests[0].query == ["create": "true"])
+    #expect(requests[0].headers["host"] == "localhost")
+    #expect(requests[0].body == Data("hello".utf8))
+    #expect(!requests[0].closesConnection)
+    #expect(requests[1].method == "GET")
+    #expect(requests[1].path == "/locks/")
+    #expect(requests[1].body.isEmpty)
+    #expect(requests[1].closesConnection)
+  }
+
+  @Test func readsChunkedBodiesWithExtensionsAndTrailers() async throws {
+    let wire =
+      "POST /?create=true HTTP/1.1\r\n"
+      + "Transfer-Encoding: chunked\r\n\r\n"
+      + "5;ext=1\r\nhello\r\n"
+      + "6\r\n world\r\n"
+      + "0\r\nX-Checksum: abc\r\n\r\n"
+    let requests = try await Self.readAll(from: wire)
+
+    #expect(requests.count == 1)
+    #expect(requests[0].body == Data("hello world".utf8))
+  }
+
+  @Test(arguments: [
+    "BADLINE\r\n\r\n",
+    "GET / HTTP/2.0\r\n\r\n",
+    "GET / HTTP/1.1\r\nMissingColon\r\n\r\n",
+    "POST /config HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
+    "POST /config HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n",
+    "POST /config HTTP/1.1\r\nContent-Length: 10\r\n\r\nshort",
+    "POST /config HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+    "POST /config HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\naXX",
+  ])
+  func rejectsMalformedRequests(_ wire: String) async throws {
+    await #expect(throws: HTTPReadError.malformed) {
+      _ = try await Self.readAll(from: wire)
+    }
+  }
+
+  @Test(arguments: [
+    "POST /config HTTP/1.1\r\nContent-Length: \(HTTPConnection.maxBodyBytes + 1)\r\n\r\n",
+    "POST /config HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+      + "\(String(HTTPConnection.maxBodyBytes + 1, radix: 16))\r\n",
+  ])
+  func rejectsOversizedBodiesWithoutReadingThem(_ wire: String) async throws {
+    await #expect(throws: HTTPReadError.tooLarge) {
+      _ = try await Self.readAll(from: wire)
+    }
+  }
+
+  /// Feeds `wire` into one end of a Unix socketpair, closes it, and reads every request until EOF.
+  private static func readAll(from wire: String) async throws -> [HTTPRequest] {
+    var ends: [Int32] = [0, 0]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else { throw POSIXError.current }
+    let (serverEnd, clientEnd) = (ends[0], ends[1])
+    defer { Darwin.close(serverEnd) }
+    try send(Data(wire.utf8), over: clientEnd)
+    Darwin.close(clientEnd)
+
+    var connection = HTTPConnection(socket: serverEnd)
+    var requests: [HTTPRequest] = []
+    while let request = try await connection.nextRequest() {
+      requests.append(request)
+    }
+    return requests
+  }
+
   // MARK: - A client
 
   /// A new folder under the temporary directory short enough for a socket's path (104 bytes).

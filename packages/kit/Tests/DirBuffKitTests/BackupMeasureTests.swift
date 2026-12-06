@@ -31,7 +31,7 @@ struct BackupMeasureTests {
       let took = try await Self.time {
         summary = try await backup.run(
           engine.locate(folderID: folderID), require(backup.wear(folderID: folderID)),
-          context: RunContext(runID: nil, scheduledAt: Date()))
+          context: RunContext(runID: nil, scheduledAt: fixtureNow))
       }
       print("measure: \(name) took \(took): \(String(describing: summary))")
       print("measure: load \(Self.loadAverage())")

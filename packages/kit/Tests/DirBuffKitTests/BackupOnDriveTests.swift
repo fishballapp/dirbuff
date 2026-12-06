@@ -51,7 +51,7 @@ struct DriveMac {
   func run(_ folderID: Int64) async throws -> RunSummary {
     try await backup.run(
       engine.locate(folderID: folderID), require(backup.wear(folderID: folderID)),
-      context: RunContext(runID: nil, scheduledAt: Date()))
+      context: RunContext(runID: nil, scheduledAt: fixtureNow))
   }
 
   func record(_ folderID: Int64) throws -> BackupRecord {
@@ -324,9 +324,9 @@ extension InMemoryDrive {
     let new = try DriveMac("New Mac", host: "mac-b", drive: drive)
     let account = DriveAccount(drive: drive, store: new.store)
     // A new Mac signs in: its account isn't confirmed, and a repository it had is gone.
-    try new.store.recordAccountProblem(.unconfirmed, at: Date())
-    try new.store.recordAccountProblem(.otherAccount, at: Date())
-    try new.store.recordAccountProblem(.backupGone, at: Date())
+    try new.store.recordAccountProblem(.unconfirmed, at: fixtureNow)
+    try new.store.recordAccountProblem(.otherAccount, at: fixtureNow)
+    try new.store.recordAccountProblem(.backupGone, at: fixtureNow)
     let oldMac = try #require(try await new.backup.backedUpMacs().first)
     let folder = try #require(try await new.backup.backedUpFolders(of: oldMac).first)
     let restored = try await new.backup.restore(
@@ -400,7 +400,7 @@ extension InMemoryDrive {
     try mac.write("small", to: "docs/a.txt")
     try randomData(1_000_000).write(to: mac.scratch.url.appendingPathComponent("docs/b.raw"))
     try await mac.run(folderID)
-    let now = Date()
+    let now = fixtureNow
     #expect(try mac.backup.isCheckDue(now: now))
 
     let whole = try await mac.backup.check(now: now)
@@ -436,7 +436,7 @@ extension InMemoryDrive {
     let snapshot = try #require(try await drive.allChildren(of: snapshots.id).first)
     await drive.remove(snapshot.id)
 
-    let found = try #require(try await mac.backup.check())
+    let found = try #require(try await mac.backup.check(now: fixtureNow))
 
     #expect(found.problem?.contains("snapshots/" + snapshot.name) == true)
   }
@@ -452,7 +452,7 @@ extension InMemoryDrive {
 
     var sampled: [Date?] = []
     for _ in 0..<4 {
-      #expect(try await mac.backup.check()?.isWhole == true)
+      #expect(try await mac.backup.check(now: fixtureNow)?.isWhole == true)
       sampled.append(try mac.store.backupAccount()?.lastSampledAt)
     }
 
@@ -474,7 +474,7 @@ extension InMemoryDrive {
     try mac.write("small", to: "docs/deep/small.txt")
     try await mac.run(folderID)
     let snapshot = try #require(try await mac.backup.snapshots(folderID: folderID).last)
-    let session = try await mac.backup.openRepository(now: Date())
+    let session = try await mac.backup.openRepository(now: fixtureNow)
 
     let sample = try await mac.backup.smallFile(in: snapshot, session: session)
 

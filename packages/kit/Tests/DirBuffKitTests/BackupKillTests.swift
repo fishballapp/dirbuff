@@ -54,7 +54,7 @@ import Testing
     // (15 by the first forget: five older than the latest 10, which one change of hour, day, week,
     // month or year can't all save.)
     try await backUp(times: 11)
-    let today = Date()
+    let today = fixtureNow
     let snapshots = fixture.repositoryFolder.appendingPathComponent("snapshots")
     let repository = fixture.repositoryFolder
 
@@ -74,14 +74,14 @@ import Testing
       let date = today.addingTimeInterval(Double(index + 1) * day)
 
       await #expect(throws: ResticFailure.self, "Killed \(stage)") {
-        try await fixture.backup.maintain(now: date)
+        try await fixture.backup.maintain(now: date, calendar: utcCalendar)
       }
       #expect(await killer.value, "The kill \(stage) missed the forget")
 
       // Counted from the repository's files, not asked of restic: the killed forget may have left
       // its lock, which the next maintenance clears and any other restic would stop at.
       let beforeMaintenance = try Self.files(in: snapshots).count
-      try await fixture.backup.maintain(now: date)
+      try await fixture.backup.maintain(now: date, calendar: utcCalendar)
       #expect(try await fixture.stillToForget(folderID).isEmpty, "After the kill \(stage)")
       try await backUp(times: 1)
       #expect(try await fixture.isHealthy(), "After the kill \(stage)")
@@ -121,7 +121,7 @@ import Testing
     _ = try? await restic.check(wallClockLimit: hangLimit)
     #expect(await killer.value)
 
-    try await fixture.backup.maintain()
+    try await fixture.backup.maintain(now: fixtureNow)
 
     let kept = try await fixture.snapshots(folderID).sorted { $0.time < $1.time }
     // What the forget kept, however many that was.
@@ -136,39 +136,84 @@ import Testing
   }
 
   @Test func aPruneKilledAtAnyStageIsCompletedByTheNextMaintenance() async throws {
-    let fixture = try BackupFixture()
-    let folderID = try Self.folderWithData(in: fixture)
-    try await fixture.run(folderID)
-    let repository = fixture.repositoryFolder
+    // Run prune through the HTTP bridge so each stage kills restic while it is blocked waiting on
+    // the storage reply instead of racing a sub-millisecond local filesystem window.
+    let scratch = try Scratch()
+    let engine = Engine(store: try Store.inMemory())
+    let keychain = TestKeychain()
+    let kept = InMemoryDrive(pageSize: 100)
+    let pidFile = scratch.url.appendingPathComponent("prune.pid")
+    let gate = PruneKillGate(pidFile: pidFile)
+    let drive = PruneKillDrive(kept: kept, gate: gate)
+    let storage = DriveStorage(drive: drive, store: engine.store, macName: "Kill Mac")
+    let wrapper = scratch.url.appendingPathComponent("restic-record-prune")
+    try """
+    #!/bin/sh
+    for argument in "$@"; do
+      if [ "$argument" = prune ]; then
+        printf '%s' "$$" > '\(pidFile.path)'
+        break
+      fi
+    done
+    exec '\(try resticExecutable().path)' "$@"
+
+    """.write(to: wrapper, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+    let backup = BackupBuff(
+      engine: engine,
+      storage: storage,
+      keychain: keychain,
+      executable: wrapper,
+      cacheDirectory: scratch.url.appendingPathComponent("cache"),
+      home: scratch.url.appendingPathComponent("home"),
+      qualityOfService: .userInitiated,
+      machineID: { "kill-mac" })
+    try scratch.folder("home")
+    try engine.store.confirmBackupOwner(
+      BackupOwner(accountID: "id-\(kept.email)", email: kept.email))
+
+    func wear(_ path: String) throws -> Int64 {
+      let id = try require(engine.add(try scratch.folder(path)).id)
+      try backup.putOn(folderID: id)
+      return id
+    }
+    func runBackup(_ folderID: Int64) async throws {
+      _ = try await backup.run(
+        engine.locate(folderID: folderID),
+        require(backup.wear(folderID: folderID)),
+        context: RunContext(runID: nil, scheduledAt: fixtureNow))
+    }
+
+    let folderID = try wear("docs")
+    try randomData(2_000_000).write(to: try scratch.file("docs/kept.bin"))
+    try await runBackup(folderID)
 
     for (index, stage) in Stage.all.enumerated() {
-      // A folder whose backup goes with it, so the prune has packs to delete.
-      let garbage = try fixture.addWearing("garbage-\(index)")
-      try randomData(30_000_000).write(
-        to: fixture.scratch.url.appendingPathComponent("garbage-\(index)/data.bin"))
-      try await fixture.run(garbage)
-      try fixture.backup.takeOff(folderID: garbage, isDeletingBackup: true)
-      let indexes = fixture.repositoryFolder.appendingPathComponent("index")
-      let before = try Self.files(in: indexes)
-      let killer = Self.kill("prune", in: fixture) {
-        switch stage {
-        case .starting: true
-        case .locked: !Self.heldLocks(in: repository).isEmpty
-        case .changing: !((try? Self.files(in: indexes)) ?? before).isSubset(of: before)
-        }
-      }
+      // A folder whose backup goes with it, so the prune has packs and an index entry to remove.
+      let garbage = try wear("garbage-\(index)")
+      try randomData(3_000_000).write(
+        to: scratch.url.appendingPathComponent("garbage-\(index)/data.bin"))
+      try await runBackup(garbage)
+      try backup.takeOff(folderID: garbage, isDeletingBackup: true)
 
+      await gate.arm(stage)
       await #expect(throws: ResticFailure.self, "Killed \(stage)") {
-        try await fixture.backup.maintain()
+        try await backup.maintain(now: fixtureNow)
       }
-      #expect(await killer.value, "The kill \(stage) missed the prune")
+      #expect(await gate.disarm(), "The kill \(stage) missed the prune")
 
-      try await fixture.backup.maintain()
-      try await fixture.run(folderID)
-      #expect(try await fixture.isHealthy(), "After the kill \(stage)")
-      #expect(try fixture.store.pendingBackupDeletions().isEmpty)
+      try await backup.maintain(now: fixtureNow)
+      try await runBackup(folderID)
+      let restic = try testRestic(in: scratch, password: keychain.key())
+      let healthy = try await storage.thisMac().serving(restic) { served in
+        try await served.unlock()
+        return try await served.check(readDataSubset: "100%", wallClockLimit: hangLimit).isHealthy
+      }
+      #expect(healthy, "After the kill \(stage)")
+      #expect(try engine.store.pendingBackupDeletions().isEmpty)
       // The kept folder's snapshots, and none of the thrown-away ones'.
-      #expect(try await fixture.restic().snapshots().count == index + 2)
+      let count = try await storage.thisMac().serving(restic) { try await $0.snapshots().count }
+      #expect(count == index + 2)
     }
   }
 
@@ -267,6 +312,92 @@ import Testing
   private static func files(in folder: URL) throws -> Set<String> {
     guard exists(folder) else { return [] }
     return Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
+  }
+
+  /// Coordinates a single synchronous SIGKILL of the running `restic prune` process at a chosen
+  /// storage boundary.
+  private actor PruneKillGate {
+    private let pidFile: URL
+    private var armed: Stage?
+    private var killed = false
+
+    init(pidFile: URL) { self.pidFile = pidFile }
+
+    func arm(_ stage: Stage) {
+      try? FileManager.default.removeItem(at: pidFile)
+      armed = stage
+      killed = false
+    }
+
+    func disarm() -> Bool {
+      armed = nil
+      return killed
+    }
+
+    func killIfArmed(for stage: Stage) throws {
+      guard armed == stage, !killed else { return }
+      guard
+        let text = try? String(contentsOf: pidFile, encoding: .utf8),
+        let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
+      else { return }
+      armed = nil
+      if Darwin.kill(pid, SIGKILL) == 0 {
+        killed = true
+        throw CancellationError()
+      }
+    }
+  }
+
+  /// An in-memory Drive wrapper that kills `restic prune` while restic is blocked on a lock or
+  /// index HTTP request, after the chosen repository mutation has landed.
+  private struct PruneKillDrive: DriveFiles {
+    let kept: InMemoryDrive
+    let gate: PruneKillGate
+
+    func upload(_ data: Data, named name: String, in folder: DriveFileID) async throws -> DriveItem
+    {
+      let folderName = (try? await kept.metadata(of: folder).name)
+      if folderName == "locks" {
+        try await gate.killIfArmed(for: .starting)
+        let item = try await kept.upload(data, named: name, in: folder)
+        try await gate.killIfArmed(for: .locked)
+        return item
+      }
+      let item = try await kept.upload(data, named: name, in: folder)
+      if folderName == "index" {
+        try await gate.killIfArmed(for: .changing)
+      }
+      return item
+    }
+
+    func delete(_ id: DriveFileID) async throws {
+      let parentName: String? =
+        if let parent = try? await kept.metadata(of: id).parents.first {
+          try? await kept.metadata(of: parent).name
+        } else {
+          nil
+        }
+      try await kept.delete(id)
+      if parentName == "index" {
+        try await gate.killIfArmed(for: .changing)
+      }
+    }
+
+    func about() async throws -> DriveAbout { try await kept.about() }
+    func createFolder(named name: String, in parent: DriveFileID?) async throws -> DriveItem {
+      try await kept.createFolder(named: name, in: parent)
+    }
+    func children(of folder: DriveFileID, after pageToken: String?) async throws -> DrivePage {
+      try await kept.children(of: folder, after: pageToken)
+    }
+    func created(after pageToken: String?) async throws -> DrivePage {
+      try await kept.created(after: pageToken)
+    }
+    func metadata(of id: DriveFileID) async throws -> DriveItem { try await kept.metadata(of: id) }
+    func download(_ id: DriveFileID, range: Range<Int64>?) async throws -> Data {
+      try await kept.download(id, range: range)
+    }
+    func untrash(_ id: DriveFileID) async throws -> DriveItem { try await kept.untrash(id) }
   }
 
   /// The packs restic has finished writing: files named by their 64-digit ID in `data/`.

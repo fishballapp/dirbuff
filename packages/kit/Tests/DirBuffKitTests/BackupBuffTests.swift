@@ -40,7 +40,7 @@ import Testing
     let folderID = try fixture.addWearing("docs")
     try scratch.file("docs/a.txt", bytes: 100)
     try scratch.file("docs/deep/b.txt", bytes: 200)
-    let runID = try fixture.store.beginRun(of: .backup, at: Date())
+    let runID = try fixture.store.beginRun(of: .backup, at: fixtureNow)
 
     let summary = try await fixture.run(folderID, runID: runID)
 
@@ -57,7 +57,7 @@ import Testing
       ])
     // History keeps the run: opening the next one drops only empty runs.
     try fixture.store.endRun(id: runID)
-    _ = try fixture.store.beginRun(of: .backup, at: Date())
+    _ = try fixture.store.beginRun(of: .backup, at: fixtureNow)
     let recorded = try fixture.store.backupRuns(runID: runID)
     #expect(recorded.map(\.snapshotID) == snapshots.map(\.id))
     #expect(recorded.map(\.filesNew) == [2])
@@ -155,9 +155,9 @@ import Testing
       try await fixture.run(folderID)
     }
     let second = try await fixture.snapshots(folderID).sorted { $0.time < $1.time }[1]
-    let today = Date()
+    let today = fixtureNow
 
-    try await backup.maintain(now: today)
+    try await backup.maintain(now: today, calendar: utcCalendar)
 
     let snapshots = try await fixture.snapshots(folderID).sorted { $0.time < $1.time }
     #expect(snapshots.count < 13)
@@ -171,15 +171,13 @@ import Testing
 
     // The same day, nothing is forgotten again; the next day, the policy is applied again.
     try await fixture.run(folderID)
-    try await backup.maintain(now: today)
+    try await backup.maintain(now: today, calendar: utcCalendar)
     #expect(try await fixture.snapshots(folderID).count == snapshots.count + 1)
 
     let tomorrow = today.addingTimeInterval(day)
-    try await backup.maintain(now: tomorrow)
+    try await backup.maintain(now: tomorrow, calendar: utcCalendar)
     #expect(try await fixture.stillToForget(folderID).isEmpty)
-    // (Stored to the millisecond.)
-    let forgotten = try #require(try fixture.record(folderID).lastForgetAt)
-    #expect(abs(forgotten.timeIntervalSince(tomorrow)) < 0.001)
+    #expect(try fixture.record(folderID).lastForgetAt == tomorrow)
     #expect(try await fixture.isHealthy())
   }
 
@@ -194,9 +192,9 @@ import Testing
     // Removed by something other than Backup: a repair, or by hand.
     try await fixture.restic().forget(snapshotIDs: try await fixture.snapshots(emptied).map(\.id))
 
-    try await backup.maintain()
+    try await backup.maintain(now: fixtureNow)
 
-    #expect(try fixture.record(emptied).lastForgetAt != nil)
+    #expect(try fixture.record(emptied).lastForgetAt == fixtureNow)
     #expect(try fixture.store.pendingBackupDeletions().isEmpty)
   }
 
@@ -224,13 +222,13 @@ import Testing
 
     try backup.takeOff(folderID: gone, isDeletingBackup: true)
     #expect(try backup.wear(folderID: gone) == nil)
-    try await backup.maintain()
+    try await backup.maintain(now: fixtureNow)
 
     let restic = try fixture.restic()
     #expect(try await restic.snapshots(tags: [goneTag]).isEmpty)
     #expect(try await fixture.snapshots(kept).count == 1)
     #expect(try fixture.store.pendingBackupDeletions().isEmpty)
-    #expect(try fixture.store.backupAccount()?.lastPrunedAt != nil)
+    #expect(try fixture.store.backupAccount()?.lastPrunedAt == fixtureNow)
     #expect(try await fixture.isHealthy())
   }
 
@@ -238,12 +236,12 @@ import Testing
     let folderID = try fixture.addWearing("docs")
     try scratch.file("docs/a.txt")
     try await fixture.run(folderID)
-    let now = Date()
+    let now = fixtureNow
 
     try await backup.maintain(now: now)
     #expect(try fixture.store.backupAccount()?.lastPrunedAt == nil)
 
-    let nextWeek = now.addingTimeInterval(7 * day).wholeSeconds
+    let nextWeek = now.addingTimeInterval(7 * day)
     try await backup.maintain(now: nextWeek)
     #expect(try fixture.store.backupAccount()?.lastPrunedAt == nextWeek)
   }
@@ -365,7 +363,7 @@ import Testing
         try #require(try backup.wear(folderID: folderID))
       )
     }
-    let context = RunContext(runID: nil, scheduledAt: Date())
+    let context = RunContext(runID: nil, scheduledAt: fixtureNow)
     async let firstRun = backup.run(runs[0].0, runs[0].1, context: context)
     async let secondRun = backup.run(runs[1].0, runs[1].1, context: context)
     let summaries = try await [firstRun, secondRun]
@@ -389,7 +387,7 @@ import Testing
     try await fixture.run(folderID)
     // A password the repository doesn't have.
     try fixture.keychain.save("not the password")
-    let runID = try fixture.store.beginRun(of: .backup, at: Date())
+    let runID = try fixture.store.beginRun(of: .backup, at: fixtureNow)
 
     await #expect(throws: BackupBuff.Failure.passwordDoesNotOpen) {
       try await fixture.run(folderID, runID: runID)
@@ -411,15 +409,15 @@ import Testing
     // Taken off, with its backup to delete, and put on again while the run waited on restic.
     try backup.takeOff(folderID: folderID, isDeletingBackup: true)
     try backup.putOn(folderID: folderID)
-    let runID = try fixture.store.beginRun(of: .backup, at: Date())
+    let runID = try fixture.store.beginRun(of: .backup, at: fixtureNow)
 
     try fixture.store.recordBackup(
       SavedBackup(
-        snapshotID: "old", savedAt: Date(), filesNew: 1, filesChanged: 1, bytesAdded: 10,
+        snapshotID: "old", savedAt: fixtureNow, filesNew: 1, filesChanged: 1, bytesAdded: 10,
         skipped: [SkippedFile(path: "a", reason: "locked")],
         versions: [SavedVersion(path: "b", change: .changed, size: 1)], cloudOnlyCount: 0),
-      for: old, runID: runID, at: Date())
-    try fixture.store.recordBackupFailure("boom", for: old, runID: runID, at: Date())
+      for: old, runID: runID, at: fixtureNow)
+    try fixture.store.recordBackupFailure("boom", for: old, runID: runID, at: fixtureNow)
 
     let new = try fixture.record(folderID)
     #expect(new.tag != old.tag)

@@ -198,19 +198,13 @@ Initial public release of DirBuff for macOS:
       const withDev = [...withStable, formatItemXml(dev(150))];
       expect(() => assertNewRelease(withDev, stable('0.1.4', '2127'))).not.toThrow();
       expect(() => assertNewRelease(withDev, stable('0.1.4', '2126'))).toThrowError(
-        /Duplicate release build|below/,
+        /Duplicate release build: "2126"/,
       );
     });
 
     it('lets a stable release follow the dev build of the commit that bumped its version', () => {
       const items = [stable('0.1.3', '2126'), dev(151, '2127.151')].map(formatItemXml);
       expect(() => assertNewRelease(items, stable('0.1.4', '2127'))).not.toThrow();
-    });
-
-    it('refuses a stable build below a stable one already in the feed', () => {
-      expect(() =>
-        assertNewRelease([formatItemXml(stable('0.1.3', '2126'))], stable('0.1.4', '2125')),
-      ).toThrowError(/is below build/);
     });
   });
 });

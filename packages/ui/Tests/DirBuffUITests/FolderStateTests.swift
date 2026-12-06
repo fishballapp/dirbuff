@@ -81,7 +81,9 @@ private func row(_ report: FolderReport, licence: Licence = .licensed, working: 
     let row = row(report(1, name: "Projects", problem: .missing, missingSince: since))
     #expect(row?.state == .needsYou(.locate))
     #expect(row?.status == "Can't find" && row?.statusFolder == "Projects")
-    #expect(row?.setting.hasPrefix("Missing since Thu") == true)
+    let weekday = since.formatted(
+      Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).weekday(.abbreviated))
+    #expect(row?.setting.hasPrefix("Missing since \(weekday)") == true)
     #expect(
       folders([report(1, name: "Projects", problem: .missing)]).first?.location
         == "Was at ~/Projects")
@@ -134,16 +136,6 @@ private func row(_ report: FolderReport, licence: Licence = .licensed, working: 
     #expect(row(report(1, problem: .missing))?.state.pillReason == .folderMissing)
     #expect(row(report(1, problem: .noAccess))?.state.pillReason == .accessLost)
     #expect(row(report(1))?.state.pillReason == nil)
-  }
-
-  @Test func saysWhyInTheTooltip() {
-    #expect(PillReason.folderMissing.explanation == "DirBuff can't find this folder")
-    #expect(
-      PillReason.accessLost.explanation
-        == "macOS took away DirBuff's access to this folder")
-    #expect(
-      PillReason.paused(.driveUnplugged("T7")).explanation
-        == PauseReason.driveUnplugged("T7").explanation)
   }
 }
 

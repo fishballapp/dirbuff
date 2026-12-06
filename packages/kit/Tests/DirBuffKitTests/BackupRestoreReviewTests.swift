@@ -68,9 +68,9 @@ import Testing
       "boom", for: try new.record(ownID), runID: nil, at: Date(timeIntervalSince1970: 1_000))
     try new.store.recordBackup(
       SavedBackup(
-        snapshotID: "x", savedAt: Date(), filesNew: 0, filesChanged: 0, bytesAdded: 0,
+        snapshotID: "x", savedAt: fixtureNow, filesNew: 0, filesChanged: 0, bytesAdded: 0,
         skipped: [SkippedFile(path: "b.txt", reason: "denied")], versions: [], cloudOnlyCount: 3),
-      for: try new.record(ownID), runID: nil, at: Date())
+      for: try new.record(ownID), runID: nil, at: fixtureNow)
     #expect(try new.record(ownID).lastSuccessAt != nil)
 
     let oldMac = try #require(try await new.backup.backedUpMacs().first { !$0.isThisMac })
@@ -157,7 +157,7 @@ import Testing
     let all = try await fixture.snapshots(folderID).sorted { $0.time < $1.time }
     try await fixture.restic().forget(snapshotIDs: [all[1].id])
     try fixture.store.recordForget(
-      folderID: folderID, kept: try await fixture.snapshots(folderID), at: Date())
+      folderID: folderID, kept: try await fixture.snapshots(folderID), at: fixtureNow)
 
     let history = try #require(
       try fixture.store.backupFileHistories(folderID: folderID).first { $0.path == "x" })
@@ -259,13 +259,14 @@ import Testing
       qualityOfService: .userInitiated)
     let siblingsBefore = try FileManager.default.contentsOfDirectory(
       atPath: fixture.scratch.url.path)
-    let writing = Flag()
+    let writing = Signal()
 
     let restore = Task {
       try await backup.restoreFolder(
-        folderID: folderID, backup: KeptBackup(snapshot), onProgress: { _ in writing.raise() })
+        folderID: folderID, backup: KeptBackup(snapshot),
+        onProgress: { _ in Task { await writing.send() } })
     }
-    try await writing.waitUntilRaised()
+    await writing.wait()
     restore.cancel()
 
     await #expect(throws: CancellationError.self) { try await restore.value }
@@ -283,19 +284,5 @@ import Testing
         == (siblingsBefore + ["target.txt"]).sorted())
     // restic is gone, so the next command isn't waiting on its lock or the gate.
     #expect(try await backup.snapshots(folderID: folderID).count == 1)
-  }
-}
-
-/// Raised once, from restic's progress, for a test that waits on it.
-private final class Flag: @unchecked Sendable {
-  private let lock = NSLock()
-  private var isRaised = false
-
-  func raise() { lock.withLock { isRaised = true } }
-
-  func waitUntilRaised() async throws {
-    guard try await wait(until: { lock.withLock { isRaised } }) else {
-      throw CancellationError()
-    }
   }
 }

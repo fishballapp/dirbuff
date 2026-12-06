@@ -23,11 +23,10 @@ import Testing
   }
 
   @Test func addingAFolderListsItOnceAndLeavesItPlain() throws {
-    let now = Date().wholeSeconds
-    let first = try engine.add(scratch.url, now: now)
+    let first = try engine.add(scratch.url, now: takenOff)
     #expect(try temporary.wear(folderID: try #require(first.id)) == nil)
 
-    let second = try engine.add(scratch.url, now: now)
+    let second = try engine.add(scratch.url, now: takenOff)
     #expect(second == first)
     #expect(try engine.store.folders().count == 1)
   }

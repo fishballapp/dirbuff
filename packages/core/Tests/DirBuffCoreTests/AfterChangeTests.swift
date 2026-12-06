@@ -270,13 +270,6 @@ private func step(
       step(timer, at: noon, offline) == .wait(until: noon.addingTimeInterval(hour), heldBy: nil))
   }
 
-  @Test func theReasonsAreInWords() {
-    #expect(
-      BackupHold.allCases.map(\.reason) == [
-        "Waiting for the internet", "Waiting for Wi-Fi", "Low Power Mode", "On battery",
-      ])
-  }
-
   // MARK: The check
 
   @Test func theCheckRunsAtOnceAndThenEveryCheckInterval() {

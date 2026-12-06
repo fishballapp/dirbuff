@@ -74,11 +74,14 @@ struct UploadModelTests {
         try? await Task.sleep(for: .milliseconds(20))
       }
     }
-    let started = Date()
+    let started = ContinuousClock.now
     _ = try await bridge.serving(fixture.restic) {
       try await $0.backup(source, tags: ["folder=model"], host: "model")
     }
-    let seconds = Date().timeIntervalSince(started) * Self.speedUp
+    let elapsed = ContinuousClock.now - started
+    let seconds =
+      (Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+      * Self.speedUp
     sampling.cancel()
     var children = rusage()
     getrusage(RUSAGE_CHILDREN, &children)
@@ -146,7 +149,7 @@ private final class ModelledDrive: Sendable {
   let log = Locked(Log())
   /// Each session's bytes so far, as a running hash and a count: the bytes aren't kept.
   private let sessions = Locked<[(hash: SHA256, count: Int)]>([])
-  private let linkFreeAt = Locked(Date.distantPast)
+  private let linkFreeAt = Locked<ContinuousClock.Instant?>(nil)
   private let id = UUID().uuidString
 
   init(sharedLink: Bool, speedUp: Double) {
@@ -217,9 +220,12 @@ private final class ModelledDrive: Sendable {
     let seconds = Double(bytes) / Self.bytesPerSecond
     guard sharedLink else { return seconds }
     return linkFreeAt.withValue { freeAt in
-      let now = Date()
-      freeAt = max(now, freeAt).addingTimeInterval(seconds / speedUp)
-      return freeAt.timeIntervalSince(now) * speedUp
+      let now = ContinuousClock.now
+      let next = (freeAt.map { max(now, $0) } ?? now) + .seconds(seconds / speedUp)
+      freeAt = next
+      let wait = next - now
+      return (Double(wait.components.seconds) + Double(wait.components.attoseconds) / 1e18)
+        * speedUp
     }
   }
 

@@ -136,8 +136,9 @@ import os
     try await fixture.run(id, at: now, runID: runID)
     try fixture.store.endRun(id: runID)
 
-    // The snapshot was saved just now, by restic's clock.
-    let file = try fixture.backup.statusFile(now: Date())
+    // The snapshot was saved by restic's clock; evaluate staleness at that same instant.
+    let savedAt = try #require(try fixture.record(id).lastSuccessAt)
+    let file = try fixture.backup.statusFile(now: savedAt)
     let folder = try #require(file.folders.first)
     #expect(file.check == nil)
     #expect(
@@ -318,15 +319,14 @@ import os
   }
 
   @Test func aBackupThatSavedIsWrittenAtOnceWithoutProgress() async throws {
-    // The file keeps whole seconds.
-    let run = try Running(at: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded()))
+    let run = try Running(at: now)
     try run.fixture.scratch.file("docs/a.txt", bytes: 100)
     try await run.writer.backupBegan(folderID: run.folderID)
     run.advance(60)
     try await run.writer.report(run.progress(bytes: 10))
 
     run.advance(5)
-    try await run.fixture.run(run.folderID, at: Date(), runID: run.runID)
+    try await run.fixture.run(run.folderID, at: run.time, runID: run.runID)
     try run.fixture.store.endRun(id: run.runID)
     try await run.writer.backupEnded(folderID: run.folderID)
 
@@ -353,7 +353,7 @@ import os
     // A cancelled backup is recorded as this one is: restic is killed and the run fails.
     run.advance(1)
     try run.fixture.store.recordBackupFailure(
-      "cancelled", for: try run.fixture.record(run.folderID), runID: run.runID, at: Date())
+      "cancelled", for: try run.fixture.record(run.folderID), runID: run.runID, at: run.time)
     try run.fixture.store.endRun(id: run.runID)
     try await run.writer.backupEnded(folderID: run.folderID)
 

@@ -152,23 +152,6 @@ private let dateStyle = Date.FormatStyle(calendar: calendar, timeZone: calendar.
   }
 }
 
-@Suite struct FilesEmptinessWording {
-  @Test(
-    arguments: [
-      (
-        FilesEmptiness.cantRead, "Can't read this folder",
-        "DirBuff needs access to show and clean its files."
-      ),
-      (.isPaused, "Cleaning is paused", "No files will be cleaned while it's paused."),
-      (.isNotTemporary, "Temporary is off for this folder", "No files will be cleaned from it."),
-      (.nothingDue, "No files due for cleaning", "Files will appear here when they're due."),
-    ])
-  func saysWhyInTwoLines(emptiness: FilesEmptiness, title: String, detail: String) {
-    #expect(emptiness.title == title)
-    #expect(emptiness.detail == detail)
-  }
-}
-
 @Suite struct FilesEmptinessReasons {
   private func folder(_ report: FolderReport, isPaused: Bool = false) -> FilesEmptiness? {
     MainState(

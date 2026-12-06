@@ -422,15 +422,21 @@ private final class FakeUploadServer: @unchecked Sendable {
     let server = FakeUploadServer()
     server.corrupts = true
     let (client, _) = makeClient(uploads: Self.policy) { server.handle($0) }
-    await #expect(throws: DriveProblem.self) {
+    await #expect {
       try await client.upload(Self.large, named: "big", in: "folder")
+    } throws: { error in
+      guard case DriveProblem.checksumMismatch = error else { return false }
+      return true
     }
     #expect(server.state.withValue { $0.deleted } == ["up0"])
   }
 
   @Test func aSessionOfferingNoLocationIsRefused() async throws {
     let (client, _) = makeClient(uploads: Self.policy) { _ in .reply(200) }
-    await #expect(throws: DriveProblem.self) {
+    await #expect(
+      throws: DriveProblem.rejected(
+        status: 200, reason: nil, message: "Google gave no upload session")
+    ) {
       try await client.upload(Self.large, named: "big", in: "folder")
     }
   }

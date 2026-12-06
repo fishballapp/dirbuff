@@ -109,7 +109,7 @@ import Testing
     await drive.trash(try await repositoryFolder().id)
 
     await #expect(throws: BackupBuff.Failure.accountProblem(.backupInBin)) {
-      try await mac.backup.maintain()
+      try await mac.backup.maintain(now: fixtureNow)
     }
   }
 
@@ -228,7 +228,7 @@ import Testing
     await drive.remove(try await repositoryFolder().id)
     await drive.failCalls(to: "upload", with: .storageFull)
 
-    await #expect(throws: (any Error).self) {
+    await #expect(throws: BridgeFailure.drive(.storageFull)) {
       try await mac.backup.startAgain(confirmingHistoryIsLost: true)
     }
 

@@ -6,6 +6,7 @@ import {
   type FeedItem,
   feedItemOf,
   fetchFeedItems,
+  fetchPublishedReleases,
   type GitHubRelease,
   ITEM_ASSET,
   latestOf,
@@ -104,6 +105,57 @@ describe('feedItemOf', () => {
     expect(() =>
       feedItemOf(releaseOf('0.1.4'), itemFor('0.1.4', { version: '2127-dev' })),
     ).toThrowError(/not digits and dots/);
+  });
+
+  it('refuses an item without an EdDSA signature', () => {
+    const unsigned = itemFor('0.1.4').replace(/ sparkle:edSignature="[^"]*"/, '');
+    expect(() => feedItemOf(releaseOf('0.1.4'), unsigned)).toThrowError(/no EdDSA signature/);
+  });
+});
+
+describe('fetchPublishedReleases', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('excludes draft releases', async () => {
+    const draft = { ...releaseOf('0.1.5'), draft: true };
+    const published = releaseOf('0.1.4');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json([draft, published])),
+    );
+
+    await expect(fetchPublishedReleases()).resolves.toEqual([published]);
+  });
+
+  it('follows pages until a page returns fewer than 100 releases', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => releaseOf(`0.1.${index}`));
+    const secondPage = [releaseOf('0.2.0')];
+    const seenUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        seenUrls.push(url);
+        return Response.json(url.endsWith('page=1') ? firstPage : secondPage);
+      }),
+    );
+
+    const releases = await fetchPublishedReleases();
+    expect(releases).toHaveLength(101);
+    expect(seenUrls).toEqual([
+      'https://api.github.com/repos/fishballapp/dirbuff/releases?per_page=100&page=1',
+      'https://api.github.com/repos/fishballapp/dirbuff/releases?per_page=100&page=2',
+    ]);
+  });
+
+  it('fails instead of returning a partial feed when GitHub returns an error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () => new Response('Unavailable', { status: 503, statusText: 'Service Unavailable' }),
+      ),
+    );
+
+    await expect(fetchPublishedReleases()).rejects.toThrowError(/answered 503 Service Unavailable/);
   });
 });
 

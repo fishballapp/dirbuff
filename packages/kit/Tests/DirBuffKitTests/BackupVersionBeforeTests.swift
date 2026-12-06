@@ -97,7 +97,7 @@ import Testing
     // is the newest snapshot kept from before it.
     try await fixture.restic().forget(snapshotIDs: [all[1].id])
     try fixture.store.recordForget(
-      folderID: folderID, kept: try await fixture.snapshots(folderID), at: Date())
+      folderID: folderID, kept: try await fixture.snapshots(folderID), at: fixtureNow)
     let history = try history("a.txt", in: fixture, folderID: folderID)
 
     #expect(history.hasEarlierVersionNotKept == false)
@@ -111,7 +111,7 @@ import Testing
     let all = try await fixture.snapshots(folderID).sorted { $0.time < $1.time }
     try await fixture.restic().forget(snapshotIDs: [all[0].id, all[1].id])
     try fixture.store.recordForget(
-      folderID: folderID, kept: try await fixture.snapshots(folderID), at: Date())
+      folderID: folderID, kept: try await fixture.snapshots(folderID), at: fixtureNow)
     let history = try history("a.txt", in: fixture, folderID: folderID)
 
     #expect(history.hasEarlierVersionNotKept)
@@ -131,7 +131,7 @@ import Testing
     // The snapshot that added the file is thinned away, and the file isn't in the one before it.
     try await fixture.restic().forget(snapshotIDs: [all[1].id])
     try fixture.store.recordForget(
-      folderID: folderID, kept: try await fixture.snapshots(folderID), at: Date())
+      folderID: folderID, kept: try await fixture.snapshots(folderID), at: fixtureNow)
     let history = try history("a.txt", in: fixture, folderID: folderID)
 
     #expect(history.versions.map(\.change) == [.added])
@@ -153,7 +153,7 @@ import Testing
     let all = try await fixture.snapshots(folderID).sorted { $0.time < $1.time }
     try await fixture.restic().forget(snapshotIDs: [all[1].id])
     try fixture.store.recordForget(
-      folderID: folderID, kept: try await fixture.snapshots(folderID), at: Date())
+      folderID: folderID, kept: try await fixture.snapshots(folderID), at: fixtureNow)
 
     #expect(
       try fixture.store.backupFileHistories(folderID: folderID).contains { $0.path == "a.txt" }
@@ -166,7 +166,7 @@ import Testing
     let all = try await fixture.snapshots(folderID).sorted { $0.time < $1.time }
     try await fixture.restic().forget(snapshotIDs: [all[1].id])
     try fixture.store.recordForget(
-      folderID: folderID, kept: try await fixture.snapshots(folderID), at: Date())
+      folderID: folderID, kept: try await fixture.snapshots(folderID), at: fixtureNow)
 
     #expect(
       try fixture.store.backupSnapshotIDs(folderID: folderID) == [all[0], all[2], all[3]].map(\.id))

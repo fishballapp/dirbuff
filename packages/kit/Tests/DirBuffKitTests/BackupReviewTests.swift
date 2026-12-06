@@ -105,7 +105,7 @@ import Testing
     try new.keychain.save("correct horse battery", in: .staged)
     try new.store.adoptBackupRepository(
       host: "mac-a", repository: oldMac.id, series: [:], settings: BackupSettings(),
-      now: Date())
+      now: fixtureNow)
 
     let folders = try await new.backup.snapshots(folderID: try new.addWearing("Restored"))
 
@@ -117,11 +117,24 @@ import Testing
     try new.keychain.save("correct horse battery", in: .staged)
     try new.store.adoptBackupRepository(
       host: "mac-a", repository: oldMac.id, series: [:], settings: BackupSettings(),
-      now: Date())
+      now: fixtureNow)
 
     try new.backup.finishAdoption()
 
     #expect(try new.keychain.key() == "correct horse battery")
+  }
+
+  @Test func finishingAnAdoptionWithoutAPasswordClearsThePriorKeychainPassword() throws {
+    let mac = try DriveMac("New Mac", host: "mac-b", drive: drive)
+    try mac.keychain.save("old mac password")
+    try mac.store.adoptBackupRepository(
+      host: "mac-a", repository: "repo-1", series: [:], settings: BackupSettings(),
+      now: fixtureNow)
+
+    try mac.backup.finishAdoption()
+
+    #expect(try mac.keychain.key() == nil)
+    #expect(try mac.store.backupAccount()?.isAdoptionPending == false)
   }
 
   @Test func twoFoldersCantContinueOneSeries() async throws {
@@ -158,7 +171,7 @@ import Testing
     let taken = try new.scratch.folder("taken")
     let takenID = try require(new.engine.add(taken).id)
     try new.store.continueBackupSeries(
-      [takenID: folder.series], settings: BackupSettings(), now: Date())
+      [takenID: folder.series], settings: BackupSettings(), now: fixtureNow)
     let another = try new.scratch.folder("another")
 
     await #expect(throws: BackupBuff.Failure.seriesShared(folder.series)) {
@@ -176,7 +189,7 @@ import Testing
     try await mac.run(folderID)
     // Its backup deleted: a repository with every snapshot forgotten.
     try mac.backup.takeOff(folderID: folderID, isDeletingBackup: true)
-    try await mac.backup.maintain()
+    try await mac.backup.maintain(now: fixtureNow)
     let new = try DriveMac("New Mac", host: "mac-b", drive: drive)
     let emptyMac = try #require(try await new.backup.backedUpMacs().first)
     let place = try new.scratch.folder("restored")
@@ -200,11 +213,11 @@ import Testing
       try await drive.item(at: ["DirBuff Backup", "Jo's MacBook", "config"]))
     await drive.remove(config.id)
 
-    let found = try #require(try await mac.backup.check())
+    let found = try #require(try await mac.backup.check(now: fixtureNow))
 
     #expect(found.problem?.contains("config") == true)
     #expect(try mac.backup.lastCheck()?.problem == found.problem)
-    #expect(try !mac.backup.isCheckDue())
+    #expect(try !mac.backup.isCheckDue(now: fixtureNow))
   }
 
   @Test func corruptPacksAreRecordedNotThrown() async throws {
@@ -217,7 +230,7 @@ import Testing
       for pack in try await drive.allChildren(of: shard.id) { await drive.corrupt(pack.id) }
     }
 
-    let found = try #require(try await mac.backup.check())
+    let found = try #require(try await mac.backup.check(now: fixtureNow))
 
     #expect(!found.isWhole)
     #expect(try mac.backup.lastCheck()?.problem == found.problem)
@@ -273,8 +286,11 @@ import Testing
       path: "work/a.txt", snapshotID: snapshot.id, savedAt: snapshot.time, change: .added,
       size: 5)
 
-    await #expect(throws: BackupBuff.Failure.self) {
+    await #expect {
       try await mac.backup.restore(version, folderID: folderID)
+    } throws: { error in
+      guard case BackupBuff.Failure.outsideFolder = error else { return false }
+      return true
     }
     #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
   }
@@ -325,5 +341,34 @@ import Testing
     await #expect(throws: BackupBuff.Failure.notEnoughRoom(needed: 100, available: 10)) {
       try await mac.backup.restore(version, folderID: folderID)
     }
+  }
+}
+
+@Suite struct RestorePlaceTests {
+  @Test func rejectsParentTraversalEvenForDirectoriesNotYetCreated() throws {
+    let scratch = try Scratch()
+    let folder = try scratch.folder("docs")
+    let escaped = folder.appendingPathComponent("../outside/nested")
+
+    #expect {
+      try RestorePlace.requireInside(folder, escaped)
+    } throws: { error in
+      guard case BackupBuff.Failure.outsideFolder = error else { return false }
+      return true
+    }
+  }
+
+  @Test func rejectsSiblingFoldersSharingTheRootsNamePrefix() throws {
+    let scratch = try Scratch()
+    let folder = try scratch.folder("docs")
+    let sibling = try scratch.folder("docs-other")
+
+    #expect {
+      try RestorePlace.requireInside(folder, sibling)
+    } throws: { error in
+      guard case BackupBuff.Failure.outsideFolder = error else { return false }
+      return true
+    }
+    try RestorePlace.requireInside(folder, folder.appendingPathComponent("nested/deep"))
   }
 }

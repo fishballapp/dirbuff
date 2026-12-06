@@ -283,8 +283,11 @@ import Testing
     let swapping = try wrapped(
       beforeRestore: "ln -s '\(outside.path)' '\(url("a b").path)'")
 
-    await #expect(throws: BackupBuff.Failure.self) {
+    await #expect {
       try await swapping.restore(item, from: backup, folderID: folderID)
+    } throws: { error in
+      guard case BackupBuff.Failure.outsideFolder = error else { return false }
+      return true
     }
     #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
   }
@@ -348,7 +351,7 @@ import Testing
       file, from: backup, folderID: folderID, into: elsewhere)
     let folder = try await fixture.backup.restoreFolder(
       folderID: folderID, backup: backup, into: elsewhere)
-    await #expect(throws: (any Error).self) {
+    await #expect(throws: Engine.Failure.folderMissing) {
       try await fixture.backup.restoreFolder(folderID: folderID, backup: backup)
     }
 
@@ -393,7 +396,7 @@ import Testing
     try engine.remove(folder)
     try Data().write(to: release)
 
-    await #expect(throws: (any Error).self) { try await restore.value }
+    await #expect(throws: Engine.Failure.folderNotFound(id: id)) { try await restore.value }
     #expect(!exists(url(Self.awkward)))
   }
 
@@ -427,7 +430,7 @@ import Testing
     let old = try await backUp()
     try write("changed", to: "top.txt")
     _ = try await backUp()
-    let takenOverAt = Date()
+    let takenOverAt = fixtureNow
     try fixture.store.continueBackupSeries(
       [folderID: try fixture.record(folderID).tag], settings: BackupSettings(), now: takenOverAt)
     _ = try await fixture.backup.keptBackups(folderID: folderID)
@@ -435,8 +438,7 @@ import Testing
     // Nothing followed yet: no version, and the history says since when.
     var history = try fixture.backup.history(of: "top.txt", folderID: folderID)
     #expect(history.versions.isEmpty)
-    // Dates are stored to the millisecond.
-    #expect(abs(try #require(history.trackedSince).timeIntervalSince(takenOverAt)) < 0.001)
+    #expect(history.trackedSince == takenOverAt)
 
     let firstHere = try await backUp()
     try write("changed again", to: "top.txt")
@@ -453,7 +455,7 @@ import Testing
     // Backups this Mac ran itself, each with its History run.
     for text in ["first", "changed"] {
       try write(text, to: "top.txt")
-      let runID = try fixture.store.beginBackupRun(folderID: folderID, at: Date())
+      let runID = try fixture.store.beginBackupRun(folderID: folderID, at: fixtureNow)
       try await fixture.run(folderID, runID: runID)
     }
     let first = try #require(try await fixture.backup.keptBackups(folderID: folderID).last)

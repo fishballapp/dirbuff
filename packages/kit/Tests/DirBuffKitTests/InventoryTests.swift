@@ -6,8 +6,8 @@ import Testing
 
 @Suite struct InventoryTests {
   let scratch: Scratch
-  /// Later than any date added the tests can produce, so set modified dates decide freshness.
-  let future = Date().addingTimeInterval(10 * day)
+  /// Fixed instant in 2100, later than any filesystem date-added stamp, so modified dates win.
+  let future = Date(timeIntervalSince1970: 4_102_444_800)
 
   init() throws {
     scratch = try Scratch()
@@ -19,10 +19,13 @@ import Testing
 
   @Test func datesAFileByTheLaterOfAddedAndModified() throws {
     try scratch.file("edited", modified: future)
-    try scratch.file("untouched", modified: Date(timeIntervalSince1970: 0))
+    let untouched = try scratch.file("untouched", modified: Date(timeIntervalSince1970: 0))
+    let added = try #require(
+      untouched.resourceValues(forKeys: [.addedToDirectoryDateKey]).addedToDirectoryDate)
     #expect(try item("edited").freshness == future)
-    // Date added is the moment it was written here, not 1970.
-    #expect(try #require(item("untouched").freshness) > Date().addingTimeInterval(-day))
+    // Date added is the filesystem's stamp when written, not the 1970 modified date.
+    #expect(added > Date(timeIntervalSince1970: 1_700_000_000))
+    #expect(try item("untouched").freshness == added)
   }
 
   @Test func skipsHiddenItems() throws {

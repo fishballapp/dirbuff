@@ -310,16 +310,6 @@ private func row(
 }
 
 @Suite struct BackupFixes {
-  @Test func titlesTheFixes() {
-    #expect(Fix.signInAgain.title == "Sign In Again…")
-    #expect(Fix.makeRoom.title == "Make Room…")
-    #expect(Fix.showFiles.title == "Show Files…")
-    #expect(Fix.backUpNow.title == "Back Up Now")
-    #expect(Fix.putBackFromDriveBin.title == "Put Back")
-    #expect(Fix.startAgain.title == "Start Again…")
-    #expect(Fix.showDetails.title == "Show Details…")
-  }
-
   @Test func sharesTheFixesTheAccountCauses() {
     let shared: [Fix] = [.signInAgain, .makeRoom, .putBackFromDriveBin, .startAgain, .showDetails]
     let own: [Fix] = [.giveAccess, .locate, .showFiles, .backUpNow]

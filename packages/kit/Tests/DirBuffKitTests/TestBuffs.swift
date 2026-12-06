@@ -18,7 +18,7 @@ extension TemporaryBuff {
     try require(wear(folderID: folderID))
   }
 
-  func read(folderID: Int64, now: Date = Date()) throws -> TemporaryStatus {
+  func read(folderID: Int64, now: Date = fixtureNow) throws -> TemporaryStatus {
     try read(engine.locate(folderID: folderID), requireWear(folderID), now: now)
   }
 

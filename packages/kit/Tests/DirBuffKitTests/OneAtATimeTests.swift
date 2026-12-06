@@ -42,11 +42,16 @@ import Testing
   @Test func theRunningJobCancelledPassesTheGateOn() async throws {
     let gate = OneAtATime()
     let entered = Signal()
+    let cancelled = Hold()
     let log = Log()
     let running = Task {
       try await gate.run {
         await entered.send()
-        while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        await withTaskCancellationHandler {
+          await cancelled.hold()
+        } onCancel: {
+          Task { await cancelled.letGo() }
+        }
         throw CancellationError()
       }
     }

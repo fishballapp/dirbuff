@@ -158,7 +158,9 @@ public struct TemporaryBuff: BuffModule {
     _ removal: Removal, from folderID: Int64, to disposal: Disposal, runID: Int64?, now: Date
   ) throws -> JournalEntry {
     let url = removal.item.url
-    guard try Inventory.item(at: url)?.freshness == removal.item.freshness else {
+    // Re-read through a fresh URL: `contentsOfDirectory` caches resource values on `url`.
+    let current = try Inventory.item(at: URL(fileURLWithPath: url.path))
+    guard current?.freshness == removal.item.freshness else {
       throw Failure.changedSincePlanned(url.path)
     }
     let binned: URL? = try {
