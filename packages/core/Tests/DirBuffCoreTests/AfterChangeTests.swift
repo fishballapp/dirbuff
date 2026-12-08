@@ -68,6 +68,50 @@ private func step(
         == .wait(until: noon.addingTimeInterval(500), heldBy: nil))
   }
 
+  @Test func continuousChangesDoNotStarveToTheDailyFallback() {
+    // Busy folder churning every minute right after a run: must back up at `spacing` (hourly),
+    // not starve until the 24-hour `daily` fallback.
+    var timer = following(1, lastRun: 0)
+    for offset in stride(from: 60.0, through: 70 * minute, by: 60.0) {
+      timer.changed(1, at: noon.addingTimeInterval(offset))
+    }
+    #expect(timer.dueAt(1, now: noon.addingTimeInterval(hour)) == noon.addingTimeInterval(hour))
+    #expect(
+      step(timer, at: noon.addingTimeInterval(hour - 1))
+        == .wait(until: noon.addingTimeInterval(hour), heldBy: nil))
+    timer.checked(at: noon.addingTimeInterval(hour))
+    #expect(
+      step(timer, at: noon.addingTimeInterval(hour))
+        == .run(folderID: 1, dueAt: noon.addingTimeInterval(hour)))
+  }
+
+  @Test func continuousChangesAfterLongIdleCapAtMaxSettle() {
+    // Idle for 2 hours (`spaced` already in the past), then continuous edits from noon:
+    // backs up at `noon + maxSettle` (15 minutes) instead of waiting indefinitely.
+    var timer = following(1, lastRun: 2 * hour)
+    #expect(timer.maxSettle == 15 * minute)
+    for offset in stride(from: 0.0, through: 20 * minute, by: 60.0) {
+      timer.changed(1, at: noon.addingTimeInterval(offset))
+    }
+    let expected = noon.addingTimeInterval(15 * minute)
+    #expect(timer.dueAt(1, now: expected) == expected)
+    #expect(
+      step(timer, at: expected.addingTimeInterval(-1))
+        == .wait(until: expected, heldBy: nil))
+    #expect(step(timer, at: expected) == .run(folderID: 1, dueAt: expected))
+  }
+
+  @Test func continuousChangesStartingMidHourStillRunAtSpacing() {
+    // Last run at 11:30, continuous edits from 12:00: maxSettle ends at 12:15, spaced is 12:30.
+    var timer = following(1, lastRun: 30 * minute)
+    for offset in stride(from: 0.0, through: 35 * minute, by: 60.0) {
+      timer.changed(1, at: noon.addingTimeInterval(offset))
+    }
+    let spaced = noon.addingTimeInterval(30 * minute)
+    #expect(timer.dueAt(1, now: spaced) == spaced)
+    #expect(step(timer, at: spaced) == .run(folderID: 1, dueAt: spaced))
+  }
+
   @Test func aLateEventDoesNotMoveTheChangeEarlier() {
     var timer = following(1)
     timer.changed(1, at: noon.addingTimeInterval(200))
@@ -163,6 +207,34 @@ private func step(
     timer.began(1, at: noon)
     timer.ended(1, succeeded: false)
     #expect(timer.dueAt(1, now: noon) == noon.addingTimeInterval(hour))
+  }
+
+  @Test func aFailedRunWithEditsDuringItStillRetriesAtSpacing() {
+    var timer = following(1)
+    timer.began(1, at: noon)
+    timer.changed(1, at: noon.addingTimeInterval(58 * minute))
+    timer.ended(1, succeeded: false)
+    #expect(timer.dueAt(1, now: noon.addingTimeInterval(hour)) == noon.addingTimeInterval(hour))
+  }
+
+  @Test func aCancelledRunIsOwedAgainAtOnceWithoutWaitingForSpacing() {
+    // First backup cancelled mid-run (e.g. exclusions changed).
+    var first = timer()
+    first.follow([.init(folderID: 1, lastRunAt: nil)])
+    first.checked(at: noon)
+    first.began(1, at: noon)
+    first.cancelled(1)
+    #expect(step(first, at: noon.addingTimeInterval(5)) == .run(folderID: 1, dueAt: .distantPast))
+
+    // Scheduled hourly backup cancelled mid-run.
+    var hourly = following(1, lastRun: 2 * hour)
+    hourly.changed(1, at: noon.addingTimeInterval(-10 * minute))
+    hourly.began(1, at: noon)
+    hourly.cancelled(1)
+    let afterCancel = noon.addingTimeInterval(5)
+    #expect(
+      step(hourly, at: afterCancel)
+        == .run(folderID: 1, dueAt: noon.addingTimeInterval(-hour)))
   }
 
   // MARK: Following

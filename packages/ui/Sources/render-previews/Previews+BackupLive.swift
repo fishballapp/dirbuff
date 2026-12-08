@@ -64,6 +64,15 @@ func backupLivePreviews() -> [Preview] {
     return AnyView(SettingsView(state: state))
   }
 
+  func leaveOutName(_ name: String) -> AnyView {
+    AnyView(
+      LeaveOutNameSheet(
+        state: LeaveOutNameSheetState(
+          folderID: 1, folderName: "Documents", folderPath: documentsPath,
+          existingLeftOut: [.path("Taxes/receipts.zip"), .name("build")]),
+        name: name))
+  }
+
   return [
     // Backup leaves Soon.
     (
@@ -120,6 +129,16 @@ func backupLivePreviews() -> [Preview] {
     ),
 
     ("live-card-left-out", page(Samples.backupLiveLeftOut, folder: 1), tall),
+    // A developer's Mac: a long list folds after five, with "and 7 more".
+    (
+      "live-card-left-out-many",
+      page(Samples.backupLiveLeftOutMany, folder: 2, home: Samples.home), tall
+    ),
+    // Six show flat: one hidden would take a row to say so.
+    (
+      "live-card-left-out-six",
+      page(Samples.backupLiveLeftOutSix, folder: 2, home: Samples.home), tall
+    ),
     alertPreview("live-alert-start-again", .startAgain),
     alertPreview("live-alert-take-off", .takeOff(folderName: "Documents")),
 
@@ -219,6 +238,12 @@ func backupLivePreviews() -> [Preview] {
           password: "orange kettle runway", confirmation: "orange kettle runway")), nil
     ),
 
+    // Leave Out by Name….
+    ("live-leave-out-name-empty", leaveOutName(""), nil),
+    ("live-leave-out-name-ready", leaveOutName("target"), nil),
+    ("live-leave-out-name-slash", leaveOutName("a/b"), nil),
+    ("live-leave-out-name-duplicate", leaveOutName("build"), nil),
+
     // Finder.
     (
       "live-finder-add",
@@ -312,6 +337,32 @@ extension Samples {
           lastRunAt: pageMoment, lastSuccessAt: pageMoment.addingTimeInterval(-12 * 60),
           leftOut: [.path("Taxes/receipts.zip"), .path("Notes.sqlite"), .name("build")]))
     ]
+  }
+
+  /// What a developer leaves out of Home: tools' caches and downloads, and what builds make.
+  static let developerLeftOut: [LeaveOut] = [
+    .path(".lume"), .path(".local/share/containers"), .path(".ollama"), .path(".cache"),
+    .path(".cargo/registry"), .path(".gradle"), .path(".rustup"), .path(".npm/_cacache"),
+    .path(".pnpm-store"), .path(".yarn"), .path("go/pkg/mod"), .name("target"),
+  ]
+
+  /// Home with twelve things left out, so the list folds.
+  static var backupLiveLeftOutMany: [FolderReport] {
+    [homeLeftOut(developerLeftOut)]
+  }
+
+  /// Home with six things left out, the most that show without folding.
+  static var backupLiveLeftOutSix: [FolderReport] {
+    [homeLeftOut(Array(developerLeftOut.prefix(6)))]
+  }
+
+  private static func homeLeftOut(_ leftOut: [LeaveOut]) -> FolderReport {
+    backupReport(
+      id: 2, "sample",
+      status: BackupStatus(
+        lastRunAt: pageMoment, lastSuccessAt: pageMoment.addingTimeInterval(-12 * 60),
+        leftOut: leftOut),
+      path: home)
   }
 
   static var backupLivePartMissing: [FolderReport] {

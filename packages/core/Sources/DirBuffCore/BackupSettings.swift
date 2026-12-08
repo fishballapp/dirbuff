@@ -1,3 +1,5 @@
+import Foundation
+
 /// How long a Backup folder's history goes back. Each keeps the latest snapshots, then fewer the
 /// older they get.
 public enum BackupHistory: String, Sendable, Codable, CaseIterable {
@@ -24,9 +26,75 @@ public enum LeaveOut: Hashable, Sendable {
   case name(String)
 }
 
+/// Why a `LeaveOut` cannot be saved or represented literally in restic's `--exclude-file`.
+public enum LeaveOutValidationError: Error, Equatable, Sendable {
+  case empty
+  case hasSurroundingSpace
+  case hasNewline
+  case nameWithSlash(String)
+  case reservedName
+  case invalidPath
+}
+
+extension LeaveOut {
+  /// Validates and normalises a leave-out so Kit and UI enforce the same contract.
+  ///
+  /// Paths drop leading, trailing and repeated `/` separators and reject `.` or `..` segments;
+  /// names reject `/`, `.`, `..`, newlines and surrounding whitespace (restic trims lines in its
+  /// exclude file and splits on line breaks).
+  public func validated() throws(LeaveOutValidationError) -> LeaveOut {
+    switch self {
+    case .name(let name):
+      guard !name.isEmpty else { throw .empty }
+      guard !Self.hasLineBreak(name) else { throw .hasNewline }
+      let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { throw .empty }
+      guard trimmed == name else { throw .hasSurroundingSpace }
+      guard !name.unicodeScalars.contains("/") else { throw .nameWithSlash(name) }
+      guard name != "." && name != ".." else { throw .reservedName }
+      return .name(name)
+    case .path(let rawPath):
+      guard !rawPath.isEmpty else { throw .empty }
+      guard !Self.hasLineBreak(rawPath) else { throw .hasNewline }
+      let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { throw .empty }
+      guard trimmed == rawPath else { throw .hasSurroundingSpace }
+      let segments = rawPath.unicodeScalars.split(separator: "/").map(String.init)
+      guard !segments.isEmpty else { throw .empty }
+      guard !segments.contains(where: { $0 == "." || $0 == ".." }) else {
+        throw .invalidPath
+      }
+      let normalized = segments.joined(separator: "/")
+      guard normalized.trimmingCharacters(in: .whitespacesAndNewlines) == normalized else {
+        throw .hasSurroundingSpace
+      }
+      return .path(normalized)
+    }
+  }
+
+  /// Scalar-level check so a combining mark after a line break can never hide it from restic's
+  /// line-split `--exclude-file` parser.
+  private static func hasLineBreak(_ text: String) -> Bool {
+    text.unicodeScalars.contains { CharacterSet.newlines.contains($0) }
+  }
+}
+
 /// What every Backup folder leaves out, so the card can list it in words: nothing is left out
 /// silently.
 public enum BackupDefaults {
+  /// Home-relative paths left out by default whenever a backed-up folder contains them, in the
+  /// order the Backup card lists them. Shared by `Exclusions`, `BackupCardDetail` and
+  /// `FolderChangeStream` so what is skipped and what the card says never drift apart.
+  public enum HomeExclusion: String, CaseIterable, Sendable, Equatable {
+    case library = "Library"
+    case bin = ".Trash"
+    case photosLibrary = "Pictures/Photos Library.photoslibrary"
+
+    public func path(in home: String) -> String {
+      BackupDefaults.joining(home, relativePath: rawValue)
+    }
+  }
+
   /// What a build or a tool makes again, left out by name anywhere in the folder.
   public static let leftOutNames = [
     "node_modules", ".venv", ".next", ".turbo", ".terraform", "__pycache__", ".DS_Store",
@@ -38,4 +106,45 @@ public enum BackupDefaults {
   /// A folder holding a file of this name that begins with `cacheDirectorySignature` is a cache.
   public static let cacheDirectoryTag = "CACHEDIR.TAG"
   public static let cacheDirectorySignature = "Signature: 8a477f597d28d172789f06886806bc55"
+
+  /// Strips trailing `/` separators from `path`, keeping `"/"` intact.
+  public static func trimmedPath(_ path: String) -> String {
+    var scalars = path.unicodeScalars[...]
+    while scalars.count > 1, scalars.last == "/" { scalars = scalars.dropLast() }
+    return String(scalars)
+  }
+
+  /// Joins `relativePath` onto `folder` without doubling a leading `/`.
+  public static func joining(_ folder: String, relativePath: String) -> String {
+    let base = trimmedPath(folder)
+    return base == "/" ? "/\(relativePath)" : "\(base)/\(relativePath)"
+  }
+
+  /// Whether `path` sits strictly inside `folder` (a descendant, not `folder` itself or a sibling
+  /// sharing a name prefix such as `…/Pictures2` for `…/Pictures`).
+  public static func isPath(_ path: String, inside folder: String) -> Bool {
+    let candidate = trimmedPath(path)
+    let root = trimmedPath(folder)
+    guard !candidate.isEmpty, !root.isEmpty else { return false }
+    if root == "/" { return candidate.unicodeScalars.first == "/" && candidate != "/" }
+    return candidate.hasPrefix(root + "/")
+  }
+
+  /// Whether `path` is `directory` itself or strictly inside it.
+  public static func isPath(_ path: String, equalToOrInside directory: String) -> Bool {
+    let candidate = trimmedPath(path)
+    let root = trimmedPath(directory)
+    guard !candidate.isEmpty, !root.isEmpty else { return false }
+    return candidate == root || isPath(candidate, inside: root)
+  }
+
+  /// Default home-relative exclusions that sit strictly inside `folder`.
+  public static func homeExclusions(inside folder: String, home: String)
+    -> [(kind: HomeExclusion, path: String)]
+  {
+    HomeExclusion.allCases.compactMap { kind in
+      let fullPath = kind.path(in: home)
+      return isPath(fullPath, inside: folder) ? (kind, fullPath) : nil
+    }
+  }
 }

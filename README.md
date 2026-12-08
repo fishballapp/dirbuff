@@ -40,8 +40,9 @@ the commands, and [dirbuff.fsh.ba/restore](https://dirbuff.fsh.ba/restore) shows
 - Browse Backup… opens any backup as a folder in Finder's column view: restore an item, or drag it
   out.
 - It has no password unless one is set in Settings › Backup, kept in the Keychain.
-- It leaves out `~/Library` under the home folder, the Photos library (not backed up yet), what Time
-  Machine skips, cache folders, `node_modules`-like folders and files only in iCloud.
+- It leaves out `~/Library`, the Bin (`~/.Trash`) and the Photos library (not backed up yet) under
+  the home folder, what Time Machine skips, cache folders, `node_modules`-like folders, files only
+  in iCloud, and anything else you choose to leave out on the folder's Backup card.
 - The bundled restic is built from source in the release job; the app's Swift code does the Google
   sign-in and every Drive call, and restic reaches Drive through a local bridge.
 

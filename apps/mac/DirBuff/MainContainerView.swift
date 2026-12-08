@@ -49,6 +49,24 @@ struct MainContainerView: View {
         onFix: appModel.fixRestoreFromDrive,
         onClose: appModel.closeRestoreFromDrive)
     }
+    .sheet(item: leaveOutNameSheet) { sheet in
+      LeaveOutNameSheet(
+        state: sheet,
+        onSave: { name in Task { await appModel.saveLeaveOutByName(name) } },
+        onCancel: appModel.dismissLeaveOutByName)
+    }
+  }
+
+  /// Leave Out by Name… while it's open. It can't be closed while the name is saved; closing it
+  /// any other way is Cancel.
+  private var leaveOutNameSheet: Binding<LeaveOutNameSheetState?> {
+    let appModel = appModel
+    return Binding(
+      get: { appModel.leaveOutNameSheet },
+      set: {
+        guard $0 == nil, let sheet = appModel.leaveOutNameSheet, !sheet.isSaving else { return }
+        appModel.dismissLeaveOutByName()
+      })
   }
 
   /// The Restore Folder sheet while it's open. Closing it any other way is Cancel.

@@ -272,39 +272,38 @@ extension Store {
     }
   }
 
+  /// Records a backup that saved a snapshot, in one write: the folder's state, the files it
+  /// couldn't read (in place of the last run's, dropping any left out meanwhile), the versions it
+  /// saved, and History's row.
+  ///
   /// A run's writes match the folder and the series it backs up: a run whose series is gone
   /// (Backup taken off, and maybe put on again with a new one) changes nothing.
-  func recordBackupStarted(_ record: BackupRecord, at date: Date) throws {
-    try database.write {
-      try $0.execute(
-        sql: "UPDATE backup SET lastRunAt = ? WHERE folderID = ? AND tag = ?",
-        arguments: [date, record.folderID, record.tag])
-    }
-  }
-
-  /// Records a backup that saved a snapshot, in one write: the folder's state, the files it
-  /// couldn't read (in place of the last run's), the versions it saved, and History's row.
-  func recordBackup(_ saved: SavedBackup, for record: BackupRecord, runID: Int64?, at date: Date)
-    throws
-  {
+  func recordBackup(
+    _ saved: SavedBackup, for record: BackupRecord, runID: Int64?, startedAt: Date? = nil,
+    at date: Date
+  ) throws {
     let folderID = record.folderID
     try database.write { db in
       try db.execute(
         sql: """
-          UPDATE backup SET lastSuccessAt = ?, lastSnapshotID = ?, lastError = NULL,
+          UPDATE backup SET lastRunAt = ?, lastSuccessAt = ?, lastSnapshotID = ?, lastError = NULL,
             failingSince = NULL, failedRunsInARow = 0, cloudOnlyCount = ?,
             versionsTrackedSince = CASE WHEN ? OR versionsTrackedSince IS NULL THEN ?
               ELSE versionsTrackedSince END
           WHERE folderID = ? AND tag = ?
           """,
         arguments: [
-          saved.savedAt, saved.snapshotID, saved.cloudOnlyCount, saved.versions == nil,
-          saved.savedAt, folderID, record.tag,
+          startedAt ?? date, saved.savedAt, saved.snapshotID, saved.cloudOnlyCount,
+          saved.versions == nil, saved.savedAt, folderID, record.tag,
         ])
       // Its series is gone: what it saved belongs to no folder that wears Backup now.
       guard db.changesCount > 0 else { return }
+      let leftOut = try Self.backupLeftOut(folderID: folderID, in: db)
+      let remainingSkipped = saved.skipped.filter { skipped in
+        !leftOut.contains(where: { $0.covers(skipped.path) })
+      }
       try db.execute(sql: "DELETE FROM backupSkipped WHERE folderID = ?", arguments: [folderID])
-      for skipped in saved.skipped {
+      for skipped in remainingSkipped {
         try db.execute(
           sql: "INSERT OR REPLACE INTO backupSkipped (folderID, path, reason) VALUES (?, ?, ?)",
           arguments: [folderID, skipped.path, skipped.reason])
@@ -331,23 +330,23 @@ extension Store {
           """,
         arguments: [
           runID, folderID, saved.snapshotID, saved.filesNew, saved.filesChanged, saved.bytesAdded,
-          saved.skipped.count, date,
+          remainingSkipped.count, date,
         ])
     }
   }
 
-  func recordBackupFailure(_ error: String, for record: BackupRecord, runID: Int64?, at date: Date)
-    throws
-  {
+  func recordBackupFailure(
+    _ error: String, for record: BackupRecord, runID: Int64?, startedAt: Date? = nil, at date: Date
+  ) throws {
     let folderID = record.folderID
     try database.write { db in
       try db.execute(
         sql: """
-          UPDATE backup SET lastError = ?, failingSince = coalesce(failingSince, ?),
+          UPDATE backup SET lastRunAt = ?, lastError = ?, failingSince = coalesce(failingSince, ?),
             failedRunsInARow = failedRunsInARow + 1
           WHERE folderID = ? AND tag = ?
           """,
-        arguments: [error, date, folderID, record.tag])
+        arguments: [startedAt ?? date, error, date, folderID, record.tag])
       guard let runID, db.changesCount > 0 else { return }
       try db.execute(
         sql: """
@@ -505,36 +504,42 @@ extension Store {
 
   func backupLeftOut(folderID: Int64) throws -> [LeaveOut] {
     try database.read { db in
-      try Row.fetchAll(
-        db, sql: "SELECT kind, value FROM backupLeftOut WHERE folderID = ? ORDER BY kind, value",
-        arguments: [folderID]
-      ).map { row in
-        let kind: String = row["kind"]
-        let value: String = row["value"]
-        switch kind {
-        case "path": return .path(value)
-        case "name": return .name(value)
-        default: throw DatabaseError(message: "Unknown leave-out \(kind)")
-        }
+      try Self.backupLeftOut(folderID: folderID, in: db)
+    }
+  }
+
+  private static func backupLeftOut(folderID: Int64, in db: Database) throws -> [LeaveOut] {
+    try Row.fetchAll(
+      db, sql: "SELECT kind, value FROM backupLeftOut WHERE folderID = ? ORDER BY kind, value",
+      arguments: [folderID]
+    ).map { row in
+      let kind: String = row["kind"]
+      let value: String = row["value"]
+      switch kind {
+      case "path": return .path(value)
+      case "name": return .name(value)
+      default: throw DatabaseError(message: "Unknown leave-out \(kind)")
       }
     }
   }
 
-  /// Leaves `item` out of the folder's next backups, and stops counting what it covers as
-  /// skipped: the user chose to leave it out.
-  func leaveOut(_ item: LeaveOut, folderID: Int64) throws {
-    let (kind, value) = Self.columns(item)
+  /// Leaves `items` out of the folder's next backups in one write, and stops counting what they
+  /// cover as skipped: the user chose to leave it out.
+  func leaveOut(_ items: [LeaveOut], folderID: Int64) throws {
     try database.write { db in
-      try db.execute(
-        sql: """
-          INSERT INTO backupLeftOut (folderID, kind, value)
-          SELECT folderID, ?, ? FROM backup WHERE folderID = ?
-          ON CONFLICT DO NOTHING
-          """,
-        arguments: [kind, value, folderID])
+      for item in items {
+        let (kind, value) = Self.columns(item)
+        try db.execute(
+          sql: """
+            INSERT INTO backupLeftOut (folderID, kind, value)
+            SELECT folderID, ?, ? FROM backup WHERE folderID = ?
+            ON CONFLICT DO NOTHING
+            """,
+          arguments: [kind, value, folderID])
+      }
       let skipped = try String.fetchAll(
         db, sql: "SELECT path FROM backupSkipped WHERE folderID = ?", arguments: [folderID])
-      for path in skipped where item.covers(path) {
+      for path in skipped where items.contains(where: { $0.covers(path) }) {
         try db.execute(
           sql: "DELETE FROM backupSkipped WHERE folderID = ? AND path = ?",
           arguments: [folderID, path])

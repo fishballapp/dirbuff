@@ -54,11 +54,17 @@ public struct BuffCardView: View {
 
       if let backup = card.backup {
         Palette.rule.frame(height: 1)
-        BackupCardSections(detail: backup) { pageActions.bringBack(folder.id, $0) }
-          .padding(.leading, Self.summaryInset)
-          .padding(.trailing, 22)
-          .padding(.top, 14)
-          .padding(.bottom, 18)
+        BackupCardSections(
+          detail: backup,
+          onChooseFilesToLeaveOut: { pageActions.chooseFilesToLeaveOut(folder.id) },
+          onLeaveOutByName: { pageActions.leaveOutByName(folder.id) },
+          onBringBack: { pageActions.bringBack(folder.id, $0) }
+        )
+        .id(folder.id)
+        .padding(.leading, Self.summaryInset)
+        .padding(.trailing, 22)
+        .padding(.top, 14)
+        .padding(.bottom, 18)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)

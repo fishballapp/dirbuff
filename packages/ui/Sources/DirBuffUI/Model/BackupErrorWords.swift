@@ -44,7 +44,14 @@ private func backupWords(_ failure: BackupBuff.Failure) -> String {
   case .passwordDoesNotOpen: "The password this Mac keeps no longer opens the backup."
   case .passwordTooShort(let minimum): "A password needs at least \(minimum) characters."
   case .passwordHasSurroundingSpace: "A password can't start or end with a space."
+  case .emptyLeaveOut: "A name or path to leave out can't be empty."
+  case .leaveOutHasSurroundingSpace:
+    "A name or path to leave out can't start or end with a space."
+  case .leaveOutHasNewline: "Leave out one item at a time."
   case .nameWithSlash(let name): "\(name) has a / in it, so it can't be left out by name."
+  case .reservedLeaveOutName: "“.” and “..” can't be left out."
+  case .invalidLeaveOutPath:
+    "That file or folder can't be left out. Choose one inside the backed-up folder."
   case .notInBackup(let path):
     "\(path) isn't in that backup. Older versions thin out with age, so it may no longer hold it: choose another version, or restore the folder as it was on a date the backup still has."
   case .notEnoughRoom(let needed, let available):

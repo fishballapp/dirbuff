@@ -33,6 +33,9 @@ final class AppModel {
   /// The folders a backup is running in now, and how far it has got. Set by the backup driver's
   /// work, in `AppModel+Backup`.
   var backingUp: Set<Int64> = []
+  /// The detached backup task under way, so adding a leave-out cancels only the run itself and
+  /// leaves its status write and refresh uncanceled.
+  @ObservationIgnored var backupRunTask: (folderID: Int64, task: Task<Void, any Error>)?
   /// The restic work Backup's schedule runs now (a backup, the check, the upkeep), which a
   /// listing or restore on the backup page waits behind.
   var resticJob: BackupBusy?
@@ -54,6 +57,8 @@ final class AppModel {
   var restoreFolderSheet: RestoreFolderState?
   var restoreFromDriveSheet: RestoreFromDriveState?
   var restoreRun: RestoreRun?
+  /// Leave Out by Name…'s sheet on the main window while it's open (`AppModel+BackupSurfaces`).
+  var leaveOutNameSheet: LeaveOutNameSheetState?
   /// What the open restore sheets need between their steps, none of it kept past their closing.
   @ObservationIgnored var restoreContext = RestoreContext()
   @ObservationIgnored var restoreTask: Task<Void, Never>?
@@ -267,10 +272,11 @@ final class AppModel {
       logger.error("Couldn't find folder \(id): \(error.localizedDescription, privacy: .public)")
       located = .failure(FolderProblem(error))
     }
-    // Read after finding it: taking a folder's old tag off can put Temporary on.
+    // Read after finding it: taking a folder's old tag off can put Temporary on. Backup's reading
+    // comes from the database alone, so it is loaded even while the folder is missing or unplugged.
     let buffs = [
       try await read(temporary, located, folderID: id).map { BuffReading.temporary($0, $1) },
-      try await read(backup, located, folderID: id).map { BuffReading.backup($0, $1) },
+      try readBackup(backup, folderID: id).map { BuffReading.backup($0, $1) },
     ].compactMap(\.self)
     let location = located.map(\.url)
     let problem = FolderProblem(location: location, buffs: buffs)
@@ -309,6 +315,22 @@ final class AppModel {
     } catch {
       logger.error(
         "Couldn't read folder \(folderID): \(error.localizedDescription, privacy: .public)")
+      return (wear, .failure(FolderProblem(error)))
+    }
+  }
+
+  /// Backup's wear and its database-backed status: loaded even when the folder can't be located
+  /// so saved leave-outs stay visible and editable while a drive is unplugged or a folder moved.
+  nonisolated private static func readBackup(
+    _ backup: BackupBuff, folderID: Int64
+  ) throws -> (Wear<BackupSettings>, Result<BackupStatus, FolderProblem>?)? {
+    guard let wear = try backup.wear(folderID: folderID) else { return nil }
+    do {
+      return (wear, .success(try backup.read(wear)))
+    } catch {
+      logger.error(
+        "Couldn't read backup for folder \(folderID): \(error.localizedDescription, privacy: .public)"
+      )
       return (wear, .failure(FolderProblem(error)))
     }
   }

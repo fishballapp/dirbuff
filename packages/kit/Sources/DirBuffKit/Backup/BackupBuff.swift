@@ -15,7 +15,7 @@ public struct BackupBuff: BuffModule {
   private let executable: URL
   /// restic's cache of the repositories' indexes.
   private let cacheDirectory: URL
-  /// Whose `Library` a backup of their home leaves out.
+  /// Whose `Library`, Bin and Photos library a backup of a folder holding them leaves out.
   private let home: URL
   /// Folders of DirBuff's own that a backup leaves out wherever they are: the cache, and a
   /// repository on this Mac.
@@ -71,8 +71,30 @@ public struct BackupBuff: BuffModule {
     case passwordTooShort(minimum: Int)
     /// restic trims a password, so one that starts or ends with a space would open as another.
     case passwordHasSurroundingSpace
+    /// Nothing to leave out: an empty name or path, or one of only `/`.
+    case emptyLeaveOut
+    /// restic trims each line of its exclude file, so a name or path with space around it would
+    /// leave out another.
+    case leaveOutHasSurroundingSpace
+    /// restic reads its exclude file a line at a time.
+    case leaveOutHasNewline
     /// A name to leave out can't hold a `/`; that's a path.
     case nameWithSlash(String)
+    /// `.` and `..` name no file or folder.
+    case reservedLeaveOutName
+    /// A path to leave out can't go through `.` or `..`.
+    case invalidLeaveOutPath
+
+    public init(_ error: LeaveOutValidationError) {
+      switch error {
+      case .empty: self = .emptyLeaveOut
+      case .hasSurroundingSpace: self = .leaveOutHasSurroundingSpace
+      case .hasNewline: self = .leaveOutHasNewline
+      case .nameWithSlash(let name): self = .nameWithSlash(name)
+      case .reservedName: self = .reservedLeaveOutName
+      case .invalidPath: self = .invalidLeaveOutPath
+      }
+    }
     /// The snapshot doesn't hold the file or folder asked for.
     case notInBackup(String)
     /// The folder's volume hasn't room for what a restore would write.
@@ -137,10 +159,9 @@ public struct BackupBuff: BuffModule {
     try store.setBackupPausedByLicence(isPaused, folderID: folderID)
   }
 
-  /// From the database alone: nothing on the Mac or in the repository is read.
-  public func read(_ folder: LocatedFolder, _ wear: Wear<BackupSettings>, now: Date = Date())
-    throws -> BackupStatus
-  {
+  /// From the database alone: nothing on the Mac or in the repository is read, so a folder's
+  /// status and leave-outs are still known while it is missing or on an unplugged drive.
+  public func read(_ wear: Wear<BackupSettings>) throws -> BackupStatus {
     let folderID = wear.folderID
     guard let record = try store.backupRecord(folderID: folderID) else {
       return BackupStatus(
@@ -156,6 +177,13 @@ public struct BackupBuff: BuffModule {
       skipped: try store.backupSkipped(folderID: folderID),
       leftOut: try store.backupLeftOut(folderID: folderID),
       cloudOnlyCount: record.cloudOnlyCount)
+  }
+
+  /// From the database alone: nothing on the Mac or in the repository is read.
+  public func read(_ folder: LocatedFolder, _ wear: Wear<BackupSettings>, now: Date = Date())
+    throws -> BackupStatus
+  {
+    try read(wear)
   }
 
   // MARK: - Run
@@ -184,14 +212,12 @@ public struct BackupBuff: BuffModule {
     // off, and maybe put on again, meanwhile) records nothing over the new one.
     // A held backup isn't a failed one: it records nothing and waits for the account.
     try await storage.confirmUsable()
-    try store.recordBackupStarted(record, at: now)
     do {
       let session = try await openRepository(now: now)
       let root = try canonicalPath(of: folder.url)
-      let exclusions = await Self.scan(
+      let exclusions = try await Self.scan(
         root, leftOut: try store.backupLeftOut(folderID: folderID),
-        home: try canonicalPath(of: home), own: ownFolders.compactMap { try? canonicalPath(of: $0) }
-      )
+        home: try canonicalPath(of: home), own: canonicalOwnFolders)
       let result = try await restic(session) { restic in
         try await restic.backup(
           URL(fileURLWithPath: root), tags: [record.resticTag], host: session.host,
@@ -201,6 +227,12 @@ public struct BackupBuff: BuffModule {
       guard let snapshotID = result.summary.snapshotId else {
         throw ResticFailure.unusable("restic saved no snapshot")
       }
+      // Once restic has committed the snapshot, record it even if the task is cancelled while
+      // diffing so the database never loses track of a remote snapshot.
+      let changedVersions =
+        Task.isCancelled
+        ? nil
+        : await versions(from: record.lastSnapshotID, to: snapshotID, in: root, session: session)
       let saved = SavedBackup(
         snapshotID: snapshotID,
         savedAt: result.summary.backupStart ?? now,
@@ -210,21 +242,25 @@ public struct BackupBuff: BuffModule {
         skipped: result.unreadable.map {
           SkippedFile(path: inside(root, $0.item), reason: $0.message)
         },
-        versions: try await versions(
-          from: record.lastSnapshotID, to: snapshotID, in: root, session: session),
+        versions: changedVersions,
         cloudOnlyCount: exclusions.cloudOnlyCount)
-      try store.recordBackup(saved, for: record, runID: context.runID, at: Date())
+      try store.recordBackup(
+        saved, for: record, runID: context.runID, startedAt: now, at: Date())
       Self.logger.info(
         "Saved \(snapshotID, privacy: .public): \(saved.filesNew) new, \(saved.filesChanged) changed, \(saved.skipped.count) skipped"
       )
       return RunSummary(
         items: saved.filesNew + saved.filesChanged, bytes: saved.bytesAdded,
         failures: saved.skipped.count)
+    } catch is CancellationError where Task.isCancelled {
+      // Stopped, not failed: `lastRunAt` stays untouched, no outcome is recorded, and `endRun`
+      // drops the empty History row.
+      throw CancellationError()
     } catch {
       await storage.noteFailure(error)
       do {
         try store.recordBackupFailure(
-          String(describing: error), for: record, runID: context.runID, at: Date())
+          String(describing: error), for: record, runID: context.runID, startedAt: now, at: Date())
       } catch let recording {
         Self.logger.error(
           "Couldn't record a failed backup: \(String(describing: recording), privacy: .public)")
@@ -234,16 +270,40 @@ public struct BackupBuff: BuffModule {
   }
 
   /// The walk reads every file's attributes, seconds on a big folder, so it runs off the threads
-  /// Swift's tasks share.
-  private static func scan(_ root: String, leftOut: [LeaveOut], home: String, own: [String]) async
-    -> Exclusions
+  /// Swift's tasks share. Cancelled, it stops at the next folder and throws `CancellationError`,
+  /// before restic starts.
+  private static func scan(_ root: String, leftOut: [LeaveOut], home: String, own: [String])
+    async throws -> Exclusions
   {
-    await withCheckedContinuation { continuation in
-      DispatchQueue.global(qos: .utility).async {
-        continuation.resume(
-          returning: Exclusions.scan(root, leftOut: leftOut, home: home, own: own))
+    let isCancelled = OSAllocatedUnfairLock(initialState: false)
+    let exclusions = await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .utility).async {
+          continuation.resume(
+            returning: Exclusions.scan(
+              root, leftOut: leftOut, home: home, own: own,
+              isCancelled: { isCancelled.withLock { $0 } }))
+        }
       }
+    } onCancel: {
+      isCancelled.withLock { $0 = true }
     }
+    try Task.checkCancellation()
+    return exclusions
+  }
+
+  /// DirBuff's own folders as restic sees them; one that can't be resolved isn't inside anything.
+  private var canonicalOwnFolders: [String] {
+    ownFolders.compactMap { try? canonicalPath(of: $0) }
+  }
+
+  /// The folders and files inside the folder that its backups leave out by path, as canonical
+  /// paths: a watcher of the folder ignores changes under them, so a change only there never
+  /// starts a backup.
+  public func excludedWatchPaths(for folderURL: URL, leftOut: [LeaveOut]) throws -> [String] {
+    Exclusions.excludedPaths(
+      folder: try canonicalPath(of: folderURL), leftOut: leftOut,
+      home: try canonicalPath(of: home), own: canonicalOwnFolders)
   }
 
   /// What changed from the folder's last snapshot to this one, file by file; nil when it isn't
@@ -251,11 +311,13 @@ public struct BackupBuff: BuffModule {
   /// failed tells nothing: the versions are followed again from that snapshot on.
   private func versions(
     from previous: String?, to snapshotID: String, in root: String, session: Session
-  ) async throws -> [SavedVersion]? {
-    guard let previous else { return nil }
+  ) async -> [SavedVersion]? {
+    guard let previous, !Task.isCancelled else { return nil }
     let changes: [DiffChange]
     do {
       changes = try await restic(session) { try await $0.diff(from: previous, to: snapshotID) }
+    } catch is CancellationError {
+      return nil
     } catch {
       // ponytail: the snapshot is saved whatever the diff does, so a failed diff costs only this
       // run's lines on the Versions page, not the backup. Un-park if it's ever seen in the log.
@@ -265,6 +327,7 @@ public struct BackupBuff: BuffModule {
     }
     var saved: [SavedVersion] = []
     for change in changes {
+      if Task.isCancelled { return nil }
       let path = String(change.path.drop { $0 == "/" }.dropLast(change.isFolder ? 1 : 0))
       // A folder is no version of anything, but one that took a file's place ends that file's
       // life on this Mac. (restic doesn't list what's in the new folder.)
@@ -393,10 +456,24 @@ public struct BackupBuff: BuffModule {
   /// Leaves a path or a name out of the folder's next backups. What it covers stops counting as
   /// skipped at once.
   public func leaveOut(_ item: LeaveOut, folderID: Int64) throws {
-    if case .name(let name) = item, name.contains("/") { throw Failure.nameWithSlash(name) }
-    try store.leaveOut(Self.normalised(item), folderID: folderID)
+    try leaveOut([item], folderID: folderID)
   }
 
+  /// Leaves every item out, or, when any can't be left out, none of them.
+  public func leaveOut(_ items: [LeaveOut], folderID: Int64) throws {
+    guard !items.isEmpty else { return }
+    try store.leaveOut(items.map(Self.validated), folderID: folderID)
+  }
+
+  private static func validated(_ item: LeaveOut) throws -> LeaveOut {
+    do {
+      return try item.validated()
+    } catch {
+      throw Failure(error)
+    }
+  }
+
+  /// Lenient, unlike `leaveOut`: whatever an earlier version stored can always be brought back.
   public func bringBack(_ item: LeaveOut, folderID: Int64) throws {
     try store.bringBack(Self.normalised(item), folderID: folderID)
   }

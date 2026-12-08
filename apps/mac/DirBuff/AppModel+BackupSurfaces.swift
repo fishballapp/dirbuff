@@ -161,17 +161,100 @@ extension AppModel {
     }
   }
 
-  // MARK: - Bring Back
+  // MARK: - Leave Out and Bring Back
 
-  /// **Bring Back**: what the user left out goes into the folder's next backups again.
+  /// Leave Out › Choose Files or Folders…: what the user picks inside the folder joins its
+  /// leave-outs. Picking only what is already left out changes nothing.
+  func chooseFilesToLeaveOut(folderID: Int64, window: NSWindow?) async {
+    let engine = engine
+    // An unplugged or missing folder has nothing to choose from; its card says why.
+    let located = await Task.detached { try? engine.locate(folderID: folderID).url }.value
+    guard let url = located else { return }
+    let chosen: [LeaveOut]
+    do {
+      guard
+        let picked = try await NSOpenPanel.chooseItemsToLeaveOut(
+          in: url, folderName: url.lastPathComponent, window: window)
+      else { return }
+      chosen = picked
+    } catch {
+      show(error, doing: "leave them out of the backup")
+      return
+    }
+    let alreadyLeftOut = Set(report(id: folderID)?.backupStatus?.leftOut ?? [])
+    let added = chosen.filter { !alreadyLeftOut.contains($0) }
+    guard !added.isEmpty else { return }
+    await leaveOut(added, folderID: folderID)
+  }
+
+  /// The items join the folder's leave-outs: its watcher stops hearing them once the refresh
+  /// finishes, and a backup of it under way stops and starts again without them.
+  func leaveOut(_ items: [LeaveOut], folderID: Int64) async {
+    let backup = backup
+    do {
+      try await Task.detached { try backup.leaveOut(items, folderID: folderID) }.value
+    } catch {
+      show(
+        error,
+        doing: items.count == 1 ? "leave it out of the backup" : "leave them out of the backup")
+      await refresh()
+      return
+    }
+    await leftOutDidChange(folderID: folderID)
+  }
+
+  /// Leave Out › Leave Out by Name…: opens the sheet.
+  func askToLeaveOutByName(folderID: Int64) {
+    guard let report = report(id: folderID) else { return }
+    leaveOutNameSheet = LeaveOutNameSheetState(
+      folderID: folderID, folderName: URL(fileURLWithPath: report.folder.path).lastPathComponent,
+      folderPath: report.folder.path, existingLeftOut: report.backupStatus?.leftOut ?? [])
+  }
+
+  /// The sheet's Leave Out: it closes once the name is saved, and says why when it can't be.
+  func saveLeaveOutByName(_ name: String) async {
+    guard let sheet = leaveOutNameSheet, !sheet.isSaving else { return }
+    leaveOutNameSheet?.isSaving = true
+    leaveOutNameSheet?.failure = nil
+    let backup = backup
+    do {
+      try await Task.detached { try backup.leaveOut([.name(name)], folderID: sheet.folderID) }
+        .value
+    } catch {
+      leaveOutNameSheet?.isSaving = false
+      leaveOutNameSheet?.failure = Self.explain(error)
+      return
+    }
+    leaveOutNameSheet = nil
+    await leftOutDidChange(folderID: sheet.folderID)
+  }
+
+  func dismissLeaveOutByName() {
+    leaveOutNameSheet = nil
+  }
+
+  /// After the folder's leave-outs grew: any backup of it under way stops at once so nothing
+  /// newly excluded keeps uploading, and the refresh hands its watcher the new paths.
+  private func leftOutDidChange(folderID: Int64) async {
+    cancelBackupIfRunning(folderID: folderID)
+    await refresh()
+    await writeBackupStatus()
+  }
+
+  /// **Bring Back**: what the user left out goes into the folder's next backups again, within the
+  /// hour, as a change would.
   func bringBack(_ item: LeaveOut, folderID: Int64) async {
     let backup = backup
     do {
       try await Task.detached { try backup.bringBack(item, folderID: folderID) }.value
     } catch {
       show(error, doing: "bring it back into the backup")
+      await refresh()
+      return
     }
+    // The refresh hands the watcher its narrower filter before the folder counts as changed.
     await refresh()
+    scheduler?.afterChange.markChanged(folderID)
     await writeBackupStatus()
   }
 

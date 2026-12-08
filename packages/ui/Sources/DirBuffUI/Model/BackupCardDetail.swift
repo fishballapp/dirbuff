@@ -21,10 +21,14 @@ public struct BackupCardDetail: Sendable, Equatable {
   /// Whether Show Details… has something to show: a failed backup's error, or what the weekly
   /// check found.
   public var hasDetails: Bool
+  /// Why Leave Out's Choose Files or Folders… can't open: the folder can't be reached to choose
+  /// from. nil while it can.
+  public var chooseFilesDisabledReason: String?
 
   public init(
     account: String?, leftOut: [String], userLeftOut: [LeftOutItem] = [],
-    recent: [BackupRunLine], canSignIn: Bool, hasDetails: Bool
+    recent: [BackupRunLine], canSignIn: Bool, hasDetails: Bool,
+    chooseFilesDisabledReason: String? = nil
   ) {
     self.account = account
     self.leftOut = leftOut
@@ -32,6 +36,7 @@ public struct BackupCardDetail: Sendable, Equatable {
     self.recent = recent
     self.canSignIn = canSignIn
     self.hasDetails = hasDetails
+    self.chooseFilesDisabledReason = chooseFilesDisabledReason
   }
 }
 
@@ -41,14 +46,20 @@ public struct LeftOutItem: Sendable, Equatable, Identifiable {
   public var leaveOut: LeaveOut
   /// "Taxes/receipts.zip", "Everything called build".
   public var title: String
+  /// Bring Back's tooltip: "Back up Taxes/receipts.zip again", "Back up everything called build
+  /// again".
+  public var bringBackHelp: String
 
   public init(_ leaveOut: LeaveOut) {
     self.leaveOut = leaveOut
-    title =
-      switch leaveOut {
-      case .path(let path): path
-      case .name(let name): "Everything called \(name)"
-      }
+    switch leaveOut {
+    case .path(let path):
+      title = path
+      bringBackHelp = "Back up \(path) again"
+    case .name(let name):
+      title = "Everything called \(name)"
+      bringBackHelp = "Back up everything called \(name) again"
+    }
   }
 }
 
@@ -98,25 +109,21 @@ private func firstLine(_ text: String) -> String? {
   }
 }
 
-/// Where the Photos library is: it needs Full Disk Access, so no backup reads it yet.
-func photosLibraryPath(home: String) -> String {
-  home + "/Pictures/Photos Library.photoslibrary"
-}
-
-/// What a backup of `folder` leaves out whatever the user does, in words: Home's Library, the
-/// Photos library when the folder holds it, and what every backup leaves out (`BackupDefaults`).
-func backupLeftOut(folder: String, home: String) -> [String] {
-  var lines: [String] = []
-  if folder == home {
-    lines.append("Library isn't backed up: it holds apps' own files, which they make again.")
-  }
-  if photosLibraryPath(home: home).hasPrefix(folder + "/") {
-    lines.append(
-      "Photos library isn't backed up: DirBuff can't read it without Full Disk Access.")
+/// What a backup of `folder` leaves out whatever the user does, in words: Home's Library and Bin
+/// and the Photos library when the folder holds them (`BackupDefaults.homeExclusions`), then what
+/// every backup leaves out (`BackupDefaults.leftOutNames`).
+func backupLeftOut(folder: String, home: String, binName: String) -> [String] {
+  let homeLines = BackupDefaults.homeExclusions(inside: folder, home: home).map { exclusion in
+    switch exclusion.kind {
+    case .library: "Library isn't backed up: it holds apps' own files and settings."
+    case .bin: "The \(binName) isn't backed up: it holds deleted items."
+    case .photosLibrary:
+      "Photos library isn't backed up: DirBuff can't read it without Full Disk Access."
+    }
   }
   let rebuilt = BackupDefaults.leftOutNames.filter { $0 != ".DS_Store" }
-  lines.append(
+  return homeLines + [
     "Left out everywhere: caches, what macOS keeps out of Time Machine, Finder's .DS_Store files, and what a build makes again ("
-      + rebuilt.joined(separator: ", ") + ").")
-  return lines
+      + rebuilt.joined(separator: ", ") + ")."
+  ]
 }

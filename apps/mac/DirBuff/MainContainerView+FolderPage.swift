@@ -1,3 +1,4 @@
+import AppKit
 import DirBuffUI
 import Foundation
 import SwiftUI
@@ -39,6 +40,10 @@ extension MainContainerView {
           folderName: URL(fileURLWithPath: folder.path).lastPathComponent, folderPath: folder.path))
     }
     pageActions.browseBackup = { id in windowState.navigation.open(.backup(id)) }
+    pageActions.chooseFilesToLeaveOut = { id in
+      Task { await appModel.chooseFilesToLeaveOut(folderID: id, window: NSApp.keyWindow) }
+    }
+    pageActions.leaveOutByName = { id in appModel.askToLeaveOutByName(folderID: id) }
     pageActions.showFiles = { id in windowState.navigation.open(.files(id)) }
     pageActions.showHistory = { id in windowState.navigation.open(.folderHistory(id)) }
     return pageActions

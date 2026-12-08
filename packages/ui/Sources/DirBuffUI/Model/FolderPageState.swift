@@ -136,6 +136,10 @@ public struct FolderPageActions {
   public var signIn: (_ folderID: Int64) -> Void = { _ in }
   /// Browse Backup…: pushes the Backup folder's backup page.
   public var browseBackup: (_ folderID: Int64) -> Void = { _ in }
+  /// Leave Out › Choose Files or Folders…: picks what inside the folder its backups leave out.
+  public var chooseFilesToLeaveOut: (_ folderID: Int64) -> Void = { _ in }
+  /// Leave Out › Leave Out by Name…: opens the sheet that leaves out everything of one name.
+  public var leaveOutByName: (_ folderID: Int64) -> Void = { _ in }
 
   public init() {}
 }
@@ -168,7 +172,7 @@ extension FolderPageState {
     let words = CardWords(
       folderName: folder.name, volume: volumeName(report.folder.path) ?? shelf.startupVolumeName,
       now: now, calendar: calendar, binName: binName, folderPath: report.folder.path, home: home,
-      googleAccount: googleAccount, backupAttempts: backupAttempts)
+      googleAccount: googleAccount, backupAttempts: backupAttempts, problem: report.problem)
     self.folder = folder
     self.subtitle =
       report.problem == .missing
@@ -247,6 +251,8 @@ struct CardWords {
   var home: String = NSHomeDirectory()
   var googleAccount: String? = nil
   var backupAttempts: [BackupAttempt] = []
+  /// Why the folder can't be reached or read; nil when it can.
+  var problem: FolderProblem? = nil
 
   func card(
     _ row: BuffRow, _ reading: BuffReading, drive: DriveState, progress: RunProgress?

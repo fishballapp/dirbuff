@@ -12,6 +12,16 @@ struct FollowedFolder: Sendable {
   var url: URL
   /// When it was last backed up or tried; nil if never, so it is owed at once.
   var lastRunAt: Date?
+  /// Canonical paths inside it that its backups leave out: a change only there starts no backup.
+  var excludedPaths: [String] = []
+}
+
+/// How a backup ended.
+enum BackupOutcome: Sendable, Equatable {
+  case saved
+  case failed
+  /// Stopped before it finished, as when what the folder leaves out changed while it ran.
+  case cancelled
 }
 
 /// What the `.afterChange` driver does to the Mac and the account. `AppModel` supplies it.
@@ -24,8 +34,8 @@ protocol AfterChangeWork: AnyObject {
   var isAccountHeld: Bool { get }
   /// The folders that wear Backup and aren't paused, found now; an unplugged one is left out.
   func followedFolders() async -> [FollowedFolder]
-  /// Backs the folder up; whether it did. `startedAt` is when the run begins.
-  func backUp(folderID: Int64, startedAt: Date) async -> Bool
+  /// Backs the folder up; how it ended. `startedAt` is when the run begins.
+  func backUp(folderID: Int64, startedAt: Date) async -> BackupOutcome
   func checkAccount() async
   /// Thins the histories and prunes; whether it did.
   func maintain() async -> Bool
@@ -47,7 +57,9 @@ final class AfterChangeDriver {
   private let now: @MainActor () -> Date
   private var conditions: BackupConditions
   private var monitor: BackupConditionsMonitor?
-  private var streams: [Int64: (path: String, stream: FolderChangeStream)] = [:]
+  private var streams: [Int64: (id: UUID, path: String, stream: FolderChangeStream)] = [:]
+  /// Drops an out-of-order `reload()` whose `followedFolders()` read finished behind a newer one.
+  private var reloadGeneration: UInt64 = 0
   /// Events up to this ID happened before a folder's run began, so the run saw them.
   private var seenUpTo: [Int64: UInt64] = [:]
   /// The ID each running folder began at, kept as its place once the run succeeds.
@@ -133,7 +145,10 @@ final class AfterChangeDriver {
   /// Reads which folders wear Backup and watches each, after a folder was added, removed, moved
   /// or paused, or the licence changed.
   func reload() async {
+    reloadGeneration &+= 1
+    let generation = reloadGeneration
     let folders = await work.followedFolders()
+    guard generation == reloadGeneration else { return }
     timer.follow(folders.map { .init(folderID: $0.folderID, lastRunAt: $0.lastRunAt) })
     if let asked = backUpNowAskedAt {
       backUpNowAskedAt = nil
@@ -141,43 +156,74 @@ final class AfterChangeDriver {
     }
     let wanted = Dictionary(
       folders.compactMap { folder in
-        (try? canonicalPath(of: folder.url)).map { (folder.folderID, $0) }
+        (try? canonicalPath(of: folder.url)).map {
+          (folder.folderID, (path: $0, excludedPaths: folder.excludedPaths))
+        }
       }, uniquingKeysWith: { first, _ in first })
-    for (id, watched) in streams where wanted[id] != watched.path {
+    for (id, watched) in streams where wanted[id]?.path != watched.path {
       watched.stream.stop()
       streams[id] = nil
     }
-    for (id, path) in wanted where streams[id] == nil { watch(id, at: path) }
+    for (id, folder) in wanted {
+      // A stream already watching the path keeps running, so no change falls between two.
+      if let watched = streams[id] {
+        watched.stream.updateExcludedPaths(folder.excludedPaths)
+      } else {
+        watch(id, at: folder.path, excluding: folder.excludedPaths)
+      }
+    }
     seenUpTo = seenUpTo.filter { wanted[$0.key] != nil }
     evaluate()
   }
 
   /// A folder with no place to resume from is new here, or lost its journal: it counts as changed.
-  private func watch(_ folderID: Int64, at path: String) {
+  private func watch(_ folderID: Int64, at path: String, excluding excludedPaths: [String]) {
     let uuid = FolderChangeStream.volumeUUID(ofPath: path)
     let place = memory.places[folderID].flatMap { $0.volumeUUID == uuid ? $0 : nil }
+    let streamID = UUID()
     guard
       let stream = FolderChangeStream(
-        path: path, resuming: place?.eventID,
-        onChange: { [weak self] eventID in
-          Task { @MainActor in self?.folderChanged(folderID, eventID: eventID) }
+        path: path, resuming: place?.eventID, excludedPaths: excludedPaths,
+        onEvent: { [weak self] event in
+          Task { @MainActor in
+            guard self?.streams[folderID]?.id == streamID else { return }
+            self?.handle(event, of: folderID)
+          }
         })
     else {
       // The daily run still backs it up.
       logger.error("Couldn't watch folder \(folderID)")
       return
     }
-    streams[folderID] = (path, stream)
+    streams[folderID] = (streamID, path, stream)
     if place == nil { timer.changed(folderID, at: now()) }
   }
 
-  private func folderChanged(_ folderID: Int64, eventID: UInt64) {
-    if let seen = seenUpTo[folderID], eventID <= seen { return }
-    timer.changed(folderID, at: now())
-    evaluate()
+  private func handle(_ event: FolderChangeStream.Event, of folderID: Int64) {
+    switch event {
+    case .changed(let eventID):
+      if let seen = seenUpTo[folderID], eventID <= seen { return }
+      markChanged(folderID)
+    case .rootChanged:
+      // The folder moved, was renamed or went: the stream follows it again from where it is now,
+      // and the move counts as a change.
+      Task {
+        await reload()
+        if timer.follows(folderID) { markChanged(folderID) }
+      }
+    case .topologyChanged:
+      // A volume came or went inside: its event IDs say nothing of what the last run saw.
+      markChanged(folderID)
+    }
   }
 
   // MARK: - Asked from outside
+
+  /// The folder counts as changed now, as when the user brought something back into its backups.
+  func markChanged(_ folderID: Int64) {
+    timer.changed(folderID, at: now())
+    evaluate()
+  }
 
   /// `dirbuff://back-up-now`: every folder wearing Backup is owed a run now. It waits for the
   /// Mac's conditions like any run, and does nothing while a backup runs, with the licence shut,
@@ -251,11 +297,20 @@ final class AfterChangeDriver {
     timer.began(folderID, at: startedAt)
     let id = FolderChangeStream.currentEventID()
     seenUpTo[folderID] = id
-    let isDone = await work.backUp(folderID: folderID, startedAt: startedAt)
-    timer.ended(folderID, succeeded: isDone)
-    // The place is kept only when the backup is: after a failure, a relaunch finds this
-    // folder's changes since the last good backup again.
-    guard isDone, let watched = streams[folderID],
+    switch await work.backUp(folderID: folderID, startedAt: startedAt) {
+    case .saved:
+      timer.ended(folderID, succeeded: true)
+    case .failed:
+      timer.ended(folderID, succeeded: false)
+      return
+    case .cancelled:
+      // Owed again at once; `perform` evaluates as it ends, so the next run starts straight away.
+      timer.cancelled(folderID)
+      return
+    }
+    // The place is kept only when the backup is: after a failure or a cancel, a relaunch finds
+    // this folder's changes since the last good backup again.
+    guard let watched = streams[folderID],
       let uuid = FolderChangeStream.volumeUUID(ofPath: watched.path)
     else { return }
     var places = memory.places

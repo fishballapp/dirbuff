@@ -1,6 +1,7 @@
 import DirBuffCore
 import Foundation
 import Testing
+import os
 
 @testable import DirBuffKit
 
@@ -97,27 +98,113 @@ import Testing
       ])
   }
 
-  @Test func aFileThatCouldNotBeReadIsSkippedUntilItIsLeftOut() async throws {
-    let folderID = try fixture.addWearing("docs")
-    try scratch.file("docs/readable.txt")
-    let locked = try scratch.file("docs/private/locked.txt")
-    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
-    defer {
-      try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path)
+  /// macOS keeps the Photos library and the Bin from an app without Full Disk Access: read, they
+  /// would fail every backup of Home.
+  @Test func homeLeavesOutItsLibraryBinAndPhotosLibraryEvenUnreadable() async throws {
+    let folderID = try fixture.addWearing("home")
+    for path in [
+      "keep.txt", "Library/Preferences/p.plist", ".Trash/old.txt",
+      "Pictures/Photos Library.photoslibrary/database/Photos.sqlite", "Pictures/kept.jpg",
+      "Pictures2/Photos Library.photoslibrary/kept.jpg",
+    ] {
+      try scratch.file("home/" + path)
     }
-    try #require(!FileManager.default.isReadableFile(atPath: locked.path), "Running as root")
+    try lock(
+      try scratch.file("home/.Trash/locked.txt"),
+      try scratch.file("home/Pictures/Photos Library.photoslibrary/locked.txt"))
 
     let summary = try await fixture.run(folderID)
 
-    #expect(summary.failures == 1)
+    #expect(summary.failures == 0)
+    #expect(
+      try contents(of: try await fixture.restoredLatest(folderID)).keys.sorted() == [
+        "Pictures/kept.jpg", "Pictures2/Photos Library.photoslibrary/kept.jpg", "keep.txt",
+      ])
+  }
+
+  @Test func picturesLeavesOutThePhotosLibrary() async throws {
+    let folderID = try fixture.addWearing("home/Pictures")
+    try scratch.file("home/Pictures/kept.jpg")
+    try scratch.file("home/Pictures/Photos Library.photoslibrary/originals/a.heic")
+    try lock(try scratch.file("home/Pictures/Photos Library.photoslibrary/locked.txt"))
+
+    let summary = try await fixture.run(folderID)
+
+    #expect(summary.failures == 0)
+    #expect(
+      try contents(of: try await fixture.restoredLatest(folderID)).keys.sorted() == ["kept.jpg"])
+  }
+
+  /// A name is left out at any depth below the folder, exactly and literally, but never the
+  /// folder itself: a backup of `target` leaving out `target` still saves what is in it.
+  @Test func aNameLeftOutMatchesOnlyBelowTheFolderExactlyAndLiterally() async throws {
+    let folderID = try fixture.addWearing("work/target")
+    for path in [
+      "keep.txt", "target/a.txt", "sub/target/b.txt", "sub2/Target/f.txt", "!bang/c.txt",
+      "c/#hash", "a/odd*[name]$HOME/x", "b/odd*[name]$HOME", "oddX[name]$HOME/kept.txt",
+      "Cafe\u{0301}/decomposed.txt",
+    ] {
+      try scratch.file("work/target/" + path)
+    }
+    try backup.leaveOut(
+      [
+        .name("target"), .name("!bang"), .name("#hash"), .name("odd*[name]$HOME"),
+        // Composed keyboard spelling excludes the decomposed on-disk directory too.
+        .name("Caf\u{00E9}"),
+      ],
+      folderID: folderID)
+
+    try await fixture.run(folderID)
+
+    #expect(
+      try contents(of: try await fixture.restoredLatest(folderID)).keys.sorted() == [
+        "keep.txt", "oddX[name]$HOME/kept.txt", "sub2/Target/f.txt",
+      ])
+  }
+
+  @Test func aFileThatCouldNotBeReadIsSkippedUntilItIsLeftOut() async throws {
+    let folderID = try fixture.addWearing("docs")
+    try scratch.file("docs/readable.txt")
+    try lock(
+      try scratch.file("docs/private/locked.txt"), try scratch.file("docs/secret/locked.txt"))
+
+    let summary = try await fixture.run(folderID)
+
+    #expect(summary.failures == 2)
     let wear = try #require(try backup.wear(folderID: folderID))
     let located = try fixture.engine.locate(folderID: folderID)
-    #expect(try backup.read(located, wear).skipped.map(\.path) == ["private/locked.txt"])
+    #expect(
+      try backup.read(located, wear).skipped.map(\.path) == [
+        "private/locked.txt", "secret/locked.txt",
+      ])
     #expect(try fixture.record(folderID).lastSnapshotID != nil)
 
-    try backup.leaveOut(.path("private"), folderID: folderID)
+    try backup.leaveOut([.path("private"), .name("secret")], folderID: folderID)
     #expect(try backup.read(located, wear).skipped.isEmpty)
     #expect(try await fixture.run(folderID).failures == 0)
+  }
+
+  /// Makes `files` unreadable, as macOS makes what an app may not read.
+  private func lock(_ files: URL...) throws {
+    for file in files {
+      try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+      try #require(!FileManager.default.isReadableFile(atPath: file.path), "Running as root")
+    }
+  }
+
+  @Test func aWatcherIgnoresTheSamePathsABackupLeavesOut() throws {
+    let folderID = try fixture.addWearing("home")
+    let home = try canonicalPath(of: fixture.home)
+
+    let paths = try backup.excludedWatchPaths(
+      for: fixture.engine.locate(folderID: folderID).url,
+      leftOut: [.path("Projects/old"), .name("node_modules")])
+
+    #expect(
+      paths == [
+        home + "/Library", home + "/.Trash", home + "/Pictures/Photos Library.photoslibrary",
+        home + "/Projects/old",
+      ])
   }
 
   @Test func eachBackupRecordsWhatChangedAsVersions() async throws {
@@ -416,8 +503,9 @@ import Testing
         snapshotID: "old", savedAt: fixtureNow, filesNew: 1, filesChanged: 1, bytesAdded: 10,
         skipped: [SkippedFile(path: "a", reason: "locked")],
         versions: [SavedVersion(path: "b", change: .changed, size: 1)], cloudOnlyCount: 0),
-      for: old, runID: runID, at: fixtureNow)
-    try fixture.store.recordBackupFailure("boom", for: old, runID: runID, at: fixtureNow)
+      for: old, runID: runID, startedAt: fixtureNow, at: fixtureNow)
+    try fixture.store.recordBackupFailure(
+      "boom", for: old, runID: runID, startedAt: fixtureNow, at: fixtureNow)
 
     let new = try fixture.record(folderID)
     #expect(new.tag != old.tag)
@@ -429,11 +517,90 @@ import Testing
     #expect(try fixture.store.backupRuns(runID: runID).isEmpty)
   }
 
-  @Test func aNameToLeaveOutCantHoldASlash() throws {
+  @Test func aLeaveOutResticCantReadLiterallyIsRefused() throws {
     let folderID = try fixture.addWearing("docs")
-    #expect(throws: BackupBuff.Failure.nameWithSlash("a/b")) {
-      try backup.leaveOut(.name("a/b"), folderID: folderID)
+    let refused: [(LeaveOut, BackupBuff.Failure)] = [
+      (.name(""), .emptyLeaveOut), (.path("//"), .emptyLeaveOut),
+      (.name(" a"), .leaveOutHasSurroundingSpace), (.path("a/b "), .leaveOutHasSurroundingSpace),
+      (.name("a\nb"), .leaveOutHasNewline), (.path("a\rb"), .leaveOutHasNewline),
+      (.name("a/b"), .nameWithSlash("a/b")), (.name(".."), .reservedLeaveOutName),
+      (.path("a/../b"), .invalidLeaveOutPath), (.path("./a"), .invalidLeaveOutPath),
+    ]
+    for (item, failure) in refused {
+      #expect(throws: failure, "\(item)") { try backup.leaveOut(item, folderID: folderID) }
     }
+    // One refused item saves none of the others.
+    #expect(throws: BackupBuff.Failure.emptyLeaveOut) {
+      try backup.leaveOut([.name("fine"), .path("")], folderID: folderID)
+    }
+    #expect(try backup.leftOut(folderID: folderID).isEmpty)
+  }
+
+  @Test func whatAnEarlierVersionLeftOutCanAlwaysBeBroughtBack() throws {
+    let folderID = try fixture.addWearing("docs")
+    try fixture.store.leaveOut([.name(" spaced"), .path("a/../b")], folderID: folderID)
+
+    try backup.bringBack(.name(" spaced"), folderID: folderID)
+    try backup.bringBack(.path("/a/../b/"), folderID: folderID)
+
+    #expect(try backup.leftOut(folderID: folderID).isEmpty)
+  }
+
+  @Test func aLeaveOutSavedDuringARunIsNotRestoredAsSkippedWhenTheRunFinishes() throws {
+    let folderID = try fixture.addWearing("docs")
+    let record = try fixture.record(folderID)
+    try backup.leaveOut(.path("private"), folderID: folderID)
+    let runID = try fixture.store.beginBackupRun(folderID: folderID, at: fixtureNow)
+
+    try fixture.store.recordBackup(
+      SavedBackup(
+        snapshotID: "snap1", savedAt: fixtureNow, filesNew: 1, filesChanged: 0, bytesAdded: 10,
+        skipped: [
+          SkippedFile(path: "private/locked.txt", reason: "permission denied"),
+          SkippedFile(path: "other.txt", reason: "permission denied"),
+        ],
+        versions: nil, cloudOnlyCount: 0),
+      for: record, runID: runID, startedAt: fixtureNow, at: fixtureNow)
+
+    #expect(try fixture.store.backupSkipped(folderID: folderID).map(\.path) == ["other.txt"])
+    #expect(try fixture.store.backupRuns(runID: runID).map(\.skippedCount) == [1])
+  }
+
+  /// A run is cancelled when what it leaves out changes, to start again: that is no failure, and
+  /// its persisted `lastRunAt` stays at the previous finished run.
+  @Test func aCancelledRunRecordsNoFailureAndKeepsLastRunAt() async throws {
+    let storage = CancellingStorage(local: LocalRepository(folder: fixture.repositoryFolder))
+    let backup = BackupBuff(
+      engine: fixture.engine, storage: storage, keychain: fixture.keychain,
+      executable: try resticExecutable(),
+      cacheDirectory: scratch.url.appendingPathComponent("cache"), home: fixture.home,
+      qualityOfService: .userInitiated)
+    let folderID = try fixture.addWearing("docs")
+    try scratch.file("docs/a.txt")
+    let located = try fixture.engine.locate(folderID: folderID)
+    let wear = try #require(try backup.wear(folderID: folderID))
+    _ = try await backup.run(
+      located, wear, context: RunContext(runID: nil, scheduledAt: fixtureNow))
+    try scratch.file("docs/b.txt")
+    storage.isCancelling.withLock { $0 = true }
+    let later = fixtureNow.addingTimeInterval(3_600)
+    let runID = try fixture.store.beginBackupRun(folderID: folderID, at: later)
+
+    // A task of its own, so the cancel stops the run and not the test.
+    let run = Task {
+      try await backup.run(located, wear, context: RunContext(runID: runID, scheduledAt: later))
+    }
+
+    await #expect(throws: CancellationError.self) { try await run.value }
+
+    let record = try fixture.record(folderID)
+    #expect(record.lastRunAt == fixtureNow)
+    #expect(record.failedRunsInARow == 0)
+    #expect(record.lastError == nil)
+    #expect(storage.notedFailures.withLock { $0 } == 0)
+    #expect(try await fixture.snapshots(folderID).count == 1)
+    try fixture.store.endRun(id: runID)
+    #expect(try fixture.store.backupRuns(runID: runID).isEmpty)
   }
 
   @Test(arguments: [
@@ -461,6 +628,28 @@ import Testing
   func eachHistoryKeepsWhatItSays(history: BackupHistory, arguments: [String]) {
     #expect(BackupBuff.policy(history).arguments == arguments)
   }
+}
+
+/// A repository in a folder whose `thisMac` cancels the task asking for it once `isCancelling`,
+/// as the app cancels a backup whose left-out items changed, and which counts the failures it is
+/// told of.
+private struct CancellingStorage: BackupStorage {
+  let local: LocalRepository
+  let isCancelling = OSAllocatedUnfairLock(initialState: false)
+  let notedFailures = OSAllocatedUnfairLock(initialState: 0)
+
+  func thisMac() async throws -> any BackupRepository {
+    if isCancelling.withLock({ $0 }) { withUnsafeCurrentTask { $0?.cancel() } }
+    return local
+  }
+
+  func macs() async throws -> [BackedUpMac] { try await local.macs() }
+
+  func repository(of mac: BackedUpMac) async throws -> any BackupRepository {
+    try await local.repository(of: mac)
+  }
+
+  func noteFailure(_ error: any Error) async { notedFailures.withLock { $0 += 1 } }
 }
 
 func setTimeMachineExclusion(on url: URL) throws {

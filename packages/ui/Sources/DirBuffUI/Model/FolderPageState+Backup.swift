@@ -15,13 +15,14 @@ extension CardWords {
       canShowFiles: false,
       backup: BackupCardDetail(
         account: googleAccount,
-        leftOut: backupLeftOut(folder: folderPath, home: home),
+        leftOut: backupLeftOut(folder: folderPath, home: home, binName: binName),
         userLeftOut: (status?.leftOut ?? []).map(LeftOutItem.init),
         recent: backupAttempts.prefix(BackupCardDetail.recentCount).map {
           BackupRunLine($0, now: now, calendar: calendar)
         },
         canSignIn: drive == .notSignedIn && row.state.isWaiting,
-        hasDetails: drive == .partMissing || status?.lastError != nil))
+        hasDetails: drive == .partMissing || status?.lastError != nil,
+        chooseFilesDisabledReason: chooseFilesDisabledReason))
     switch row.state {
     case .atRest:
       card.detail = FolderSentence(atRestDetail(status))
@@ -56,6 +57,16 @@ extension CardWords {
       if fix == .locate { card.headline = FolderSentence(row.status, pill: .after) }
     }
     return card
+  }
+
+  /// Why Choose Files or Folders… can't open: there is no folder to choose from.
+  private var chooseFilesDisabledReason: String? {
+    switch problem {
+    case .missing: "DirBuff can't find this folder."
+    case .unreachable: "\(volumeName(folderPath) ?? "The drive") isn't connected."
+    case .noAccess: "DirBuff doesn't have access to this folder."
+    case nil: nil
+    }
   }
 
   /// What the backup keeps doing, and what it leaves aside.

@@ -76,12 +76,16 @@ public enum AfterChangeStep: Sendable, Equatable {
 /// When Backup's `.afterChange` schedule runs each folder, as a value: the driver feeds it what
 /// happens and asks `next` what to do. It reads no clock; every method takes the time.
 ///
-/// A folder is owed a run once it has changed and been quiet for `settle`, but no sooner than
-/// `spacing` after its last run, or a day after its last run when nothing changed. An owed run is
-/// still owed after the Mac sleeps or goes offline, so it runs on waking or reconnecting. The
-/// folder owed longest goes first, one at a time.
+/// A folder is owed a run once it has changed and been quiet for `settle` (capped at `maxSettle`
+/// from its first change so continuous activity still backs up on roughly the `spacing` cadence),
+/// but no sooner than `spacing` after its last run, or a day after its last run when nothing
+/// changed. An owed run is still owed after the Mac sleeps or goes offline, so it runs on waking
+/// or reconnecting. The folder owed longest goes first, one at a time.
 public struct AfterChangeTimer: Sendable, Equatable {
   public let settle: TimeInterval
+  /// Longest a busy folder can keep extending its settle window from the first change since its
+  /// last run.
+  public let maxSettle: TimeInterval
   public let spacing: TimeInterval
   public let check: TimeInterval
   /// How long a folder can go without a run, change or not.
@@ -99,9 +103,18 @@ public struct AfterChangeTimer: Sendable, Equatable {
     }
   }
 
+  private enum RunState: Sendable, Equatable {
+    case idle
+    /// `lastRunAt` held before this run began, restored if the run is cancelled.
+    case running(previousLastRunAt: Date?)
+  }
+
   private struct Entry: Sendable, Equatable {
     var lastRunAt: Date?
-    /// When the folder last changed; nil while it hasn't since its last run began.
+    var runState: RunState
+    /// When the folder first changed since its last run began; nil while it hasn't.
+    var firstChangeAt: Date?
+    /// When the folder last changed since its last run began; nil while it hasn't.
     var lastChangeAt: Date?
   }
 
@@ -111,9 +124,11 @@ public struct AfterChangeTimer: Sendable, Equatable {
   private var lastMaintainAttemptAt: Date?
 
   public init(
-    settle: TimeInterval, spacing: TimeInterval, check: TimeInterval, day: TimeInterval = 86_400
+    settle: TimeInterval, spacing: TimeInterval, check: TimeInterval, day: TimeInterval = 86_400,
+    maxSettle: TimeInterval? = nil
   ) {
     self.settle = settle
+    self.maxSettle = maxSettle ?? max(settle, min(spacing, 3 * settle))
     self.spacing = spacing
     self.check = check
     self.day = day
@@ -136,7 +151,8 @@ public struct AfterChangeTimer: Sendable, Equatable {
     let ids = Set(folders.map(\.folderID))
     entries = entries.filter { ids.contains($0.key) }
     for folder in folders where entries[folder.folderID] == nil {
-      entries[folder.folderID] = Entry(lastRunAt: folder.lastRunAt, lastChangeAt: nil)
+      entries[folder.folderID] = Entry(
+        lastRunAt: folder.lastRunAt, runState: .idle, firstChangeAt: nil, lastChangeAt: nil)
     }
   }
 
@@ -148,12 +164,16 @@ public struct AfterChangeTimer: Sendable, Equatable {
   /// Every folder it follows is owed a run now, whatever it last did: `dirbuff://back-up-now`.
   /// The runs still wait for the Mac's conditions, and go oldest owed first, one at a time.
   public mutating func owedNow() {
-    for id in entries.keys { entries[id] = Entry(lastRunAt: nil, lastChangeAt: .distantPast) }
+    for id in entries.keys {
+      entries[id] = Entry(
+        lastRunAt: nil, runState: .idle, firstChangeAt: .distantPast, lastChangeAt: .distantPast)
+    }
   }
 
   /// The folder changed at `date`. A folder the timer doesn't follow is ignored.
   public mutating func changed(_ folderID: Int64, at date: Date) {
     guard var entry = entries[folderID] else { return }
+    entry.firstChangeAt = min(entry.firstChangeAt ?? date, date)
     entry.lastChangeAt = max(entry.lastChangeAt ?? date, date)
     entries[folderID] = entry
   }
@@ -161,15 +181,34 @@ public struct AfterChangeTimer: Sendable, Equatable {
   /// A run of the folder began. What changes after this is for the next run.
   public mutating func began(_ folderID: Int64, at date: Date) {
     guard var entry = entries[folderID] else { return }
+    entry.runState = .running(previousLastRunAt: entry.lastRunAt)
     entry.lastRunAt = date
+    entry.firstChangeAt = nil
     entry.lastChangeAt = nil
     entries[folderID] = entry
   }
 
-  /// A run ended. One that failed leaves the folder owed again, no sooner than `spacing` after it
-  /// began, so a failing folder is tried every `spacing`, not at once.
+  /// A run ended. One that failed leaves the folder owed again at `spacing` after it began, even
+  /// if edits arrived while it ran, so a failing folder is tried every `spacing`, not pushed later.
   public mutating func ended(_ folderID: Int64, succeeded: Bool) {
-    guard !succeeded, var entry = entries[folderID], entry.lastChangeAt == nil else { return }
+    guard var entry = entries[folderID] else { return }
+    entry.runState = .idle
+    if !succeeded {
+      entry.firstChangeAt = .distantPast
+      entry.lastChangeAt = entry.lastChangeAt ?? .distantPast
+    }
+    entries[folderID] = entry
+  }
+
+  /// A run was cancelled before finishing (for example, because exclusions changed mid-run).
+  /// Restores the pre-run timestamp and leaves the folder owed again at once.
+  public mutating func cancelled(_ folderID: Int64) {
+    guard var entry = entries[folderID] else { return }
+    if case .running(let previousLastRunAt) = entry.runState {
+      entry.lastRunAt = previousLastRunAt
+    }
+    entry.runState = .idle
+    entry.firstChangeAt = .distantPast
     entry.lastChangeAt = .distantPast
     entries[folderID] = entry
   }
@@ -193,8 +232,11 @@ public struct AfterChangeTimer: Sendable, Equatable {
     // A last run in the future (the clock was set back) counts as now.
     let lastRunAt = entry.lastRunAt.map { min($0, now) }
     let daily = lastRunAt.map { $0.addingTimeInterval(day) } ?? .distantPast
-    guard let changedAt = entry.lastChangeAt else { return daily }
-    let settled = changedAt.addingTimeInterval(settle)
+    guard let firstChangeAt = entry.firstChangeAt, let lastChangeAt = entry.lastChangeAt else {
+      return daily
+    }
+    let settled = min(
+      lastChangeAt.addingTimeInterval(settle), firstChangeAt.addingTimeInterval(maxSettle))
     let spaced = lastRunAt.map { $0.addingTimeInterval(spacing) } ?? .distantPast
     return min(max(settled, spaced), daily)
   }

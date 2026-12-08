@@ -49,7 +49,10 @@ extension AppModel: AfterChangeWork {
           // by its status: it is owed at once, not an hour after it was added.
           let hasRun = status.lastSuccessAt != nil || status.failedRunsInARow > 0
           return FollowedFolder(
-            folderID: wear.folderID, url: located.url, lastRunAt: hasRun ? status.lastRunAt : nil)
+            folderID: wear.folderID, url: located.url, lastRunAt: hasRun ? status.lastRunAt : nil,
+            excludedPaths: (try? backup.excludedWatchPaths(
+              for: located.url, leftOut: status.leftOut))
+              ?? [])
         }
       }.value
     } catch {
@@ -61,8 +64,9 @@ extension AppModel: AfterChangeWork {
 
   /// Backs the folder up under a History run of its own, which is open while it runs. The status
   /// file says it is running at once, how far it has got about once a minute, and what it did the
-  /// moment it ends.
-  func backUp(folderID: Int64, startedAt: Date) async -> Bool {
+  /// moment it ends. Cancelled (the folder's leave-outs changed), it ends as though it never
+  /// began: no failure is recorded or told.
+  func backUp(folderID: Int64, startedAt: Date) async -> BackupOutcome {
     let engine = engine
     let backup = backup
     let runID = openBackupRun(folderID: folderID, at: startedAt)
@@ -89,19 +93,26 @@ extension AppModel: AfterChangeWork {
         if self.backingUp.contains(progress.folderID) { self.backupProgress = progress }
       }
     }
-    let isDone: Bool
+    let work = Task.detached {
+      guard let wear = try backup.wear(folderID: folderID), !wear.isPausedByLicence else {
+        return
+      }
+      _ = try await backup.run(engine.locate(folderID: folderID), wear, context: context)
+    }
+    backupRunTask = (folderID, work)
+    defer {
+      if backupRunTask?.folderID == folderID { backupRunTask = nil }
+    }
+    let outcome: BackupOutcome
     do {
-      try await Task.detached {
-        guard let wear = try backup.wear(folderID: folderID), !wear.isPausedByLicence else {
-          return
-        }
-        _ = try await backup.run(engine.locate(folderID: folderID), wear, context: context)
-      }.value
-      isDone = true
+      try await work.value
+      outcome = .saved
+    } catch is CancellationError where work.isCancelled {
+      outcome = .cancelled
     } catch {
       logger.error(
         "Backup of folder \(folderID) failed: \(error.localizedDescription, privacy: .public)")
-      isDone = false
+      outcome = .failed
     }
     report.finish()
     await statusTask.value
@@ -119,8 +130,15 @@ extension AppModel: AfterChangeWork {
     await writeBackupStatus { try await $0.backupEnded(folderID: folderID) }
     historyDidChange()
     await refresh()
-    await notifyBackupNeedsYou()
-    return isDone
+    if outcome != .cancelled { await notifyBackupNeedsYou() }
+    return outcome
+  }
+
+  /// Stops the folder's backup if it is running now, so the driver starts a fresh run with the
+  /// updated leave-outs. Cancels only the run itself, never its cleanup.
+  func cancelBackupIfRunning(folderID: Int64) {
+    guard let active = backupRunTask, active.folderID == folderID else { return }
+    active.task.cancel()
   }
 
   private func openBackupRun(folderID: Int64, at date: Date) -> Int64? {
@@ -265,14 +283,7 @@ extension AppModel: AfterChangeWork {
   /// **Leave Out**: the file's path joins the folder's leave-outs, so the row clears and the next
   /// backup doesn't try it.
   func leaveOut(_ file: UnreadFile, folderID: Int64) async {
-    let backup = backup
-    do {
-      try await Task.detached { try backup.leaveOut(file.leaveOut, folderID: folderID) }.value
-    } catch {
-      show(error, doing: "leave out \(file.name)")
-    }
-    await refresh()
-    await writeBackupStatus()
+    await leaveOut([file.leaveOut], folderID: folderID)
   }
 
   /// Sparkle's relaunch for an update waits for `block` while restic runs; false if none does.

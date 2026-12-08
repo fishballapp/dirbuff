@@ -13,42 +13,109 @@ struct Exclusions: Equatable {
   var cloudOnlyCount: Int
 
   /// `folder`, `home` and `own` (DirBuff's own folders, left out wherever they are) are canonical
-  /// paths, as restic sees them.
-  static func scan(_ folder: String, leftOut: [LeaveOut], home: String, own: [String])
-    -> Exclusions
-  {
+  /// paths, as restic sees them. A cancelled scan stops at the next folder it would list.
+  static func scan(
+    _ folder: String, leftOut: [LeaveOut], home: String, own: [String],
+    isCancelled: () -> Bool = { false }
+  ) -> Exclusions {
     let names = Set(
       BackupDefaults.leftOutNames
         + leftOut.compactMap { item in if case .name(let name) = item { name } else { nil } })
-    let paths = Set(
-      leftOut.compactMap { item in
-        if case .path(let path) = item { "\(folder)/\(path)" } else { nil }
-      }
-        + ([home + "/Library"] + own).filter { $0.hasPrefix(folder + "/") })
-    let found = walk(folder, skippingNames: names, skippingPaths: paths)
+    let paths = Set(excludedPaths(folder: folder, leftOut: leftOut, home: home, own: own))
+    let found = walk(folder, skippingNames: names, skippingPaths: paths, isCancelled: isCancelled)
+    let byName = uniqueUTF8(names.sorted().flatMap { Self.namePatterns($0, below: folder) })
+    let byPath =
+      paths.union(found.timeMachineExcluded).union(found.cloudOnly)
+      .filter { !hasLineBreak($0) }
+      .sorted()
+      .map(escaped)
     return Exclusions(
-      patterns: names.sorted().map(escaped)
-        + (paths.union(found.timeMachineExcluded).union(found.cloudOnly)).sorted().map(escaped),
+      patterns: byName + byPath,
       cloudOnlyCount: found.cloudOnly.count)
   }
 
+  /// The folders and files inside `folder` left out by their path: Home's defaults, DirBuff's own
+  /// folders and what the user left out by path. A watcher ignores changes under them, so these are
+  /// the same paths the scan leaves out.
+  static func excludedPaths(folder: String, leftOut: [LeaveOut], home: String, own: [String])
+    -> [String]
+  {
+    BackupDefaults.homeExclusions(inside: folder, home: home).map(\.path)
+      + own.filter { BackupDefaults.isPath($0, inside: folder) }
+      + leftOut.compactMap { item in
+        if case .path(let path) = item {
+          BackupDefaults.joining(folder, relativePath: path)
+        } else {
+          nil
+        }
+      }
+  }
+
+  /// Patterns for every file or folder of `name` below `folder`, emitting both composed (NFC) and
+  /// decomposed (NFD) UTF-8 forms when they differ so byte-comparing restic matches macOS filenames
+  /// regardless of how they were written. Drops anything containing a line break, which restic's
+  /// line-split `--exclude-file` cannot represent safely.
+  static func namePatterns(_ name: String, below folder: String) -> [String] {
+    guard !hasLineBreak(folder), !hasLineBreak(name) else { return [] }
+    let variants = uniqueUTF8([
+      name,
+      name.precomposedStringWithCanonicalMapping,
+      name.decomposedStringWithCanonicalMapping,
+    ])
+    return variants.map { namePattern($0, below: folder) }
+  }
+
+  /// Deduplicates strings by exact UTF-8 bytes so NFC and NFD spellings stay separate (Swift's
+  /// `Set<String>` collapses canonically equivalent strings).
+  private static func uniqueUTF8(_ strings: [String]) -> [String] {
+    var seen = Set<[UInt8]>()
+    return strings.filter { seen.insert(Array($0.utf8)).inserted }
+  }
+
+  /// A name as a pattern for every file or folder of that name below `folder`, at any depth.
+  /// Anchored there, it never matches `folder` itself or a folder above it (a backup of
+  /// `…/target` leaving out `target` would otherwise leave out everything), and never begins
+  /// with `!` (restic's negation) or `#`.
+  static func namePattern(_ name: String, below folder: String) -> String {
+    let root = BackupDefaults.trimmedPath(folder)
+    let prefix = root == "/" ? "" : escaped(root)
+    return "\(prefix)/**/\(escaped(name))"
+  }
+
   /// A name or an absolute path as a pattern that matches only itself: restic reads `*`, `?`, `[`
-  /// and `\` as a glob, `$` as a variable, and a line starting with `#` as a comment.
+  /// and `\` as a glob, `$` as a variable, a line starting with `#` as a comment and one starting
+  /// with `!` as a negation. Operates on Unicode scalars so a combining mark can never swallow a
+  /// metacharacter.
   static func escaped(_ text: String) -> String {
-    let escaped = text.reduce(into: "") { escaped, character in
-      switch character {
-      case "*", "?", "[", "]", "\\": escaped += "\\\(character)"
-      case "$": escaped += "$$"
-      default: escaped.append(character)
+    var escaped = ""
+    escaped.reserveCapacity(text.utf8.count)
+    for scalar in text.unicodeScalars {
+      switch scalar {
+      case "*", "?", "[", "]", "\\":
+        escaped.append("\\")
+        escaped.unicodeScalars.append(scalar)
+      case "$":
+        escaped.append("$$")
+      default:
+        escaped.unicodeScalars.append(scalar)
       }
     }
-    return escaped.hasPrefix("#") ? "\\" + escaped : escaped
+    if escaped.unicodeScalars.first == "#" || escaped.unicodeScalars.first == "!" {
+      return "\\" + escaped
+    }
+    return escaped
+  }
+
+  private static func hasLineBreak(_ text: String) -> Bool {
+    text.unicodeScalars.contains { $0 == "\n" || $0 == "\r" }
   }
 
   /// Visits every entry under `folder` (a link is listed, never followed, as restic does) except
-  /// inside what is left out, found, or a `CACHEDIR.TAG` folder.
+  /// inside what is left out, found, or a `CACHEDIR.TAG` folder. Once `isCancelled`, it lists no
+  /// more folders and returns what it found so far.
   static func walk(
-    _ folder: String, skippingNames names: Set<String>, skippingPaths paths: Set<String>
+    _ folder: String, skippingNames names: Set<String>, skippingPaths paths: Set<String>,
+    isCancelled: () -> Bool = { false }
   ) -> (timeMachineExcluded: [String], cloudOnly: [String]) {
     var timeMachineExcluded: [String] = []
     var cloudOnly: [String] = []
@@ -56,8 +123,9 @@ struct Exclusions: Equatable {
     let buffer = UnsafeMutableRawPointer.allocate(byteCount: listingSize, alignment: 8)
     defer { buffer.deallocate() }
     while let directory = pending.popLast() {
+      guard !isCancelled() else { break }
       for entry in entries(in: directory, buffer: buffer) {
-        let path = { "\(directory)/\(entry.name)" }
+        let path = { BackupDefaults.joining(directory, relativePath: entry.name) }
         if entry.isFolder, names.contains(entry.name) || paths.contains(path()) || isCache(path()) {
           continue
         }
