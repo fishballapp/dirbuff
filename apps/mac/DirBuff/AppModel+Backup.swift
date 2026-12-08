@@ -64,11 +64,9 @@ extension AppModel: AfterChangeWork {
 
   /// Backs the folder up under a History run of its own, which is open while it runs. The status
   /// file says it is running at once, how far it has got about once a minute, and what it did the
-  /// moment it ends. Cancelled (the folder's leave-outs changed), it ends as though it never
-  /// began: no failure is recorded or told.
+  /// moment it ends. Cancelled (the folder's leave-outs changed, or the backup's key is about to),
+  /// it ends as though it never began: no failure is recorded or told.
   func backUp(folderID: Int64, startedAt: Date) async -> BackupOutcome {
-    let engine = engine
-    let backup = backup
     let runID = openBackupRun(folderID: folderID, at: startedAt)
     backingUp.insert(folderID)
     await writeBackupStatus { try await $0.backupBegan(folderID: folderID) }
@@ -93,27 +91,11 @@ extension AppModel: AfterChangeWork {
         if self.backingUp.contains(progress.folderID) { self.backupProgress = progress }
       }
     }
-    let work = Task.detached {
-      guard let wear = try backup.wear(folderID: folderID), !wear.isPausedByLicence else {
-        return
-      }
-      _ = try await backup.run(engine.locate(folderID: folderID), wear, context: context)
-    }
-    backupRunTask = (folderID, work)
-    defer {
-      if backupRunTask?.folderID == folderID { backupRunTask = nil }
-    }
-    let outcome: BackupOutcome
-    do {
-      try await work.value
-      outcome = .saved
-    } catch is CancellationError where work.isCancelled {
-      outcome = .cancelled
-    } catch {
-      logger.error(
-        "Backup of folder \(folderID) failed: \(error.localizedDescription, privacy: .public)")
-      outcome = .failed
-    }
+    // A change of the backup's key may have begun while the status was written, too late to
+    // find this run to stop: it doesn't start.
+    let outcome =
+      isBackupPausedForPasswordChange
+      ? .cancelled : await runBackup(folderID: folderID, context: context)
     report.finish()
     await statusTask.value
     backingUp.remove(folderID)
@@ -134,11 +116,48 @@ extension AppModel: AfterChangeWork {
     return outcome
   }
 
+  /// The backup itself, in a task of its own that a cancel stops without stopping the cleanup.
+  private func runBackup(folderID: Int64, context: RunContext) async -> BackupOutcome {
+    let engine = engine
+    let backup = backup
+    let work = Task.detached {
+      guard let wear = try backup.wear(folderID: folderID), !wear.isPausedByLicence else {
+        return
+      }
+      _ = try await backup.run(engine.locate(folderID: folderID), wear, context: context)
+    }
+    backupRunTask = (folderID, work)
+    defer {
+      if backupRunTask?.folderID == folderID { backupRunTask = nil }
+    }
+    do {
+      try await work.value
+      return .saved
+    } catch is CancellationError where work.isCancelled {
+      return .cancelled
+    } catch {
+      logger.error(
+        "Backup of folder \(folderID) failed: \(error.localizedDescription, privacy: .public)")
+      return .failed
+    }
+  }
+
   /// Stops the folder's backup if it is running now, so the driver starts a fresh run with the
   /// updated leave-outs. Cancels only the run itself, never its cleanup.
   func cancelBackupIfRunning(folderID: Int64) {
     guard let active = backupRunTask, active.folderID == folderID else { return }
     active.task.cancel()
+  }
+
+  /// Stops whichever backup is running, as `cancelBackupIfRunning` does; whether one was, or is
+  /// about to start.
+  @discardableResult
+  func cancelRunningBackup() -> Bool {
+    if let active = backupRunTask {
+      active.task.cancel()
+      return true
+    }
+    return !backingUp.isEmpty || resticJob == .backup
   }
 
   private func openBackupRun(folderID: Int64, at date: Date) -> Int64? {

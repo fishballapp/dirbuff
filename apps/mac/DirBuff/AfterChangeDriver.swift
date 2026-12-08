@@ -67,6 +67,8 @@ final class AfterChangeDriver {
   private var wakeTimer: Timer?
   private var holdsUntil: Date?
   private var isWorking = false
+  /// How many callers have paused the driver: while any has, nothing new starts.
+  private var pauseCount = 0
   /// When `dirbuff://back-up-now` came before the folders were read (the request that launched
   /// DirBuff), and when `dirbuff://check-now` came and hasn't run yet. Each is honoured for a
   /// minute: a request that waits for hours would be a surprise.
@@ -130,14 +132,24 @@ final class AfterChangeDriver {
     didSet { if resticJob != oldValue { onResticJob(resticJob) } }
   }
   private var isRunningRestic: Bool { resticJob != nil }
+  /// True while the driver runs restic or is paused for another restic operation (like a key
+  /// change), so Sparkle waits to relaunch until neither is running.
+  private var isBusy: Bool { isRunningRestic || pauseCount > 0 }
   /// Told when `resticJob` changes, for the backup page to say what it waits for.
   var onResticJob: @MainActor (BackupBusy?) -> Void = { _ in }
 
   /// Calls `block` once nothing runs restic: now, if nothing does. Returns whether it waits.
   func whenIdle(_ block: @escaping @MainActor () -> Void) -> Bool {
-    guard isRunningRestic else { return false }
+    guard isBusy else { return false }
     idleCallbacks.append(block)
     return true
+  }
+
+  private func flushIdleCallbacks() {
+    guard !isBusy, !idleCallbacks.isEmpty else { return }
+    let callbacks = idleCallbacks
+    idleCallbacks = []
+    for callback in callbacks { callback() }
   }
 
   // MARK: - Following
@@ -246,12 +258,27 @@ final class AfterChangeDriver {
     evaluate()
   }
 
+  /// Starts nothing new until as many `resume()`s: a change of the backup's key goes first, and
+  /// the backup it stopped starts again after, with the new key. What runs already runs on.
+  func pause() {
+    pauseCount += 1
+    wakeTimer?.invalidate()
+  }
+
+  func resume() {
+    guard pauseCount > 0 else { return }
+    pauseCount -= 1
+    guard pauseCount == 0 else { return }
+    flushIdleCallbacks()
+    evaluate()
+  }
+
   // MARK: - Doing
 
   /// Asks the timer what is owed and does it, or sleeps until something is.
   func evaluate() {
     wakeTimer?.invalidate()
-    guard !isWorking else { return }
+    guard !isWorking, pauseCount == 0 else { return }
     let now = now()
     if let holdsUntil, holdsUntil > now {
       arm(at: holdsUntil)
@@ -328,9 +355,7 @@ final class AfterChangeDriver {
       isWorking = false
       resticJob = nil
       sleepAssertion = nil
-      let callbacks = idleCallbacks
-      idleCallbacks = []
-      for callback in callbacks { callback() }
+      flushIdleCallbacks()
       evaluate()
     }
   }

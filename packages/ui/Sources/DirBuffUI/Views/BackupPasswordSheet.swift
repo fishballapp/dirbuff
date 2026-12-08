@@ -101,11 +101,12 @@ public struct BackupPasswordSheet: View {
       .fixedSize(horizontal: false, vertical: true)
 
       HStack(spacing: 8) {
-        if state.isSaving {
+        if let progress = state.progress {
           ProgressView().controlSize(.small)
-          Text("Changing the backup's key…")
+          Text(progress.changeText(for: state.mode))
             .font(.subheadline)
             .foregroundStyle(Palette.inkTertiary)
+            .fixedSize(horizontal: false, vertical: true)
         } else if let footnote = state.footnote(
           password: password, confirmation: confirmation, isEdited: isEdited)
         {
@@ -119,7 +120,7 @@ public struct BackupPasswordSheet: View {
         Spacer(minLength: 8)
         Button("Cancel", action: onCancel)
           .keyboardShortcut(.cancelAction)
-          .disabled(state.isSaving)
+          .disabled(!state.canCancel)
         Button(state.mode == .set ? "Protect" : "Change Password") { onSave(password) }
           .keyboardShortcut(.defaultAction)
           .disabled(problem != nil || state.isSaving)

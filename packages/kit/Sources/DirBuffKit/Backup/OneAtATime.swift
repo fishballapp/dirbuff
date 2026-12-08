@@ -6,7 +6,8 @@ import Foundation
 /// A job whose task is cancelled while it waits leaves the queue at once, throwing
 /// `CancellationError`, and never runs; one cancelled after its turn came is stopped before it
 /// starts. The gate passes straight from one job to the next waiting, so none can slip in
-/// between, and a waiter is either handed the gate or removed, never both.
+/// between, and a waiter is either handed the gate or removed, never both. `onWait` hears that a
+/// job has to wait its turn, so a caller can say what it waits for.
 actor OneAtATime {
   private var isBusy = false
   private var waiting: [Waiter] = []
@@ -16,19 +17,24 @@ actor OneAtATime {
     let continuation: CheckedContinuation<Void, any Error>
   }
 
-  func run<Result: Sendable>(_ job: @Sendable () async throws -> Result) async throws -> Result {
-    try await acquire()
+  func run<Result: Sendable>(
+    onWait: (@Sendable () -> Void)? = nil,
+    _ job: @Sendable () async throws -> Result
+  ) async throws -> Result {
+    try await acquire(onWait: onWait)
     defer { handOver() }
     try Task.checkCancellation()
     return try await job()
   }
 
   /// Takes the gate, or waits for it in turn.
-  private func acquire() async throws {
+  private func acquire(onWait: (@Sendable () -> Void)?) async throws {
     guard isBusy else {
       isBusy = true
       return
     }
+    try Task.checkCancellation()
+    onWait?()
     let id = UUID()
     try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation {

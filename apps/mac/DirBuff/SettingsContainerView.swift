@@ -24,7 +24,8 @@ struct SettingsContainerView: View {
         licenceKey: appModel.licenceRecord.key,
         backup: BackupAccountSettings(
           isSignedIn: appModel.isSignedInToGoogle, account: appModel.googleAccount,
-          isPasswordProtected: appModel.isBackupPasswordProtected)),
+          isPasswordProtected: appModel.isBackupPasswordProtected,
+          passwordRemoval: appModel.passwordRemovalProgress)),
       onToggleOpenAtLogin: appModel.setOpenAtLogin,
       onToggleShowInMenuBar: { showInMenuBar = $0 },
       onToggleGetDevBuilds: { isOn in
@@ -41,7 +42,7 @@ struct SettingsContainerView: View {
       BackupPasswordSheet(
         state: sheet,
         onSave: save,
-        onCancel: { passwordSheet = nil })
+        onCancel: cancelPasswordSheet)
     }
   }
 
@@ -54,6 +55,7 @@ struct SettingsContainerView: View {
     case .setPassword: passwordSheet = BackupPasswordSheetState(mode: .set)
     case .changePassword: passwordSheet = BackupPasswordSheetState(mode: .change)
     case .removePassword: Task { await appModel.removeBackupPassword() }
+    case .cancelPasswordRemoval: appModel.cancelBackupPasswordRemoval()
     case .restoreFromDrive:
       coordinator.openMain(at: nil)
       appModel.askToRestoreFromDrive()
@@ -63,20 +65,33 @@ struct SettingsContainerView: View {
   /// Changes the backup's key, keeping the sheet open with why if it couldn't.
   /// One change at a time: a second click while one runs does nothing.
   private func save(_ password: String) {
-    guard var sheet = passwordSheet, !sheet.isSaving else { return }
-    sheet.isSaving = true
-    sheet.failure = nil
-    passwordSheet = sheet
+    guard passwordSheet?.isSaving == false else { return }
+    passwordSheet?.failure = nil
+    // Saving from this click on; the change says at once whether it waits.
+    passwordSheet?.progress = .changingKey
     Task {
-      let failure = await appModel.setBackupPassword(password)
+      let result = await appModel.setBackupPassword(password) { passwordSheet?.progress = $0 }
       guard let sheet = passwordSheet else { return }
-      if let failure {
+      switch result {
+      case .saved, .cancelled:
+        passwordSheet = nil
+      case .failed(let failure):
         passwordSheet = sheet.afterFailure(
           failure, isNewPasswordKept: appModel.keychainHoldsBackupPassword(password))
-      } else {
-        passwordSheet = nil
       }
     }
+  }
+
+  /// Cancel and Done: closes the sheet, or drops a change still waiting its turn.
+  private func cancelPasswordSheet() {
+    guard let sheet = passwordSheet else { return }
+    guard sheet.isSaving, !sheet.isFinishing else {
+      passwordSheet = nil
+      return
+    }
+    guard sheet.canCancel else { return }
+    passwordSheet?.progress = .cancelling
+    appModel.cancelBackupPasswordChange()
   }
 
   private func perform(_ action: LicenceSettings.Action) {

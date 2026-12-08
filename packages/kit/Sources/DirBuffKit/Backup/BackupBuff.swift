@@ -496,32 +496,51 @@ public struct BackupBuff: BuffModule {
 
   /// Protect with a Password, or change it: from now on the repository opens with `password`
   /// and nothing else. Nothing uploads again, since restic's keys each wrap the one master key.
-  public func setPassword(_ password: String, now: Date = Date()) async throws {
+  /// `onWaiting` hears that the change waits behind another command; `onStarted` is awaited once
+  /// the gate is taken, before the repository or Keychain is touched, so a caller can close its
+  /// Cancel window first. Cancelled before or during `onStarted`, it changes nothing.
+  public func setPassword(
+    _ password: String, now: Date = Date(),
+    onWaiting: (@Sendable () -> Void)? = nil,
+    onStarted: (@Sendable () async -> Void)? = nil
+  ) async throws {
     guard password.count >= Self.minimumPasswordLength else {
       throw Failure.passwordTooShort(minimum: Self.minimumPasswordLength)
     }
     guard password.trimmingCharacters(in: .whitespacesAndNewlines) == password else {
       throw Failure.passwordHasSurroundingSpace
     }
-    try await replaceKey(with: password, now: now)
+    try await replaceKey(with: password, now: now, onWaiting: onWaiting, onStarted: onStarted)
   }
 
-  /// The repository opens with no password again.
-  public func removePassword(now: Date = Date()) async throws {
-    try await replaceKey(with: nil, now: now)
+  /// The repository opens with no password again, told as `setPassword` tells.
+  public func removePassword(
+    now: Date = Date(),
+    onWaiting: (@Sendable () -> Void)? = nil,
+    onStarted: (@Sendable () async -> Void)? = nil
+  ) async throws {
+    try await replaceKey(with: nil, now: now, onWaiting: onWaiting, onStarted: onStarted)
   }
 
   /// Marks the change pending, adds the new key, keeps it in the Keychain (or deletes the
   /// Keychain's for none), then removes every other key. Cut short anywhere, the repository
   /// opens with what the Keychain holds (before the Keychain changes the old key is there, after
   /// it the new one) and the next `openRepository` removes every other key. Asked again for the
-  /// password it has, it finishes the change.
-  private func replaceKey(with password: String?, now: Date) async throws {
-    try await commands.run {
+  /// password it has, it finishes the change. Cancelled before the Keychain changes, it leaves the
+  /// Keychain alone; a key already added is removed by the next `openRepository`.
+  private func replaceKey(
+    with password: String?, now: Date,
+    onWaiting: (@Sendable () -> Void)?, onStarted: (@Sendable () async -> Void)?
+  ) async throws {
+    try await commands.run(onWait: onWaiting) {
+      await onStarted?()
+      try Task.checkCancellation()
       let session = try await openRepository(now: now)
+      try Task.checkCancellation()
       try store.setKeyChangePending(true)
       if session.key != password {
         _ = try await restic(session) { try await $0.addKey(newPassword: password) }
+        try Task.checkCancellation()
         if let password { try keychain.save(password) } else { try keychain.delete() }
       }
       try await finishKeyChange(

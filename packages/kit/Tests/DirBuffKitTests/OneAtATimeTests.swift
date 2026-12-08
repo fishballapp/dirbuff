@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import DirBuffKit
 
@@ -86,6 +87,47 @@ import Testing
     for index in [0, 1, 3] { try await waiters[index].value }
     #expect(await log.entries == ["a", "b", "d"])
     #expect(await gate.waitingCount == 0)
+  }
+
+  @Test func onWaitHearsOnlyAJobThatHasToWait() async throws {
+    let gate = OneAtATime()
+    let hold = Hold()
+    let waits = OSAllocatedUnfairLock(initialState: 0)
+    let countWait: @Sendable () -> Void = { waits.withLock { $0 += 1 } }
+    // The gate is free: straight in, no wait to tell of.
+    try await gate.run(onWait: countWait) {}
+    #expect(waits.withLock { $0 } == 0)
+    let holder = Task { try await gate.run { await hold.hold() } }
+    await hold.waitUntilHeld()
+
+    let waiter = Task { try await gate.run(onWait: countWait) {} }
+    try await waitUntil(gate, has: 1)
+
+    #expect(waits.withLock { $0 } == 1)
+    await hold.letGo()
+    try await holder.value
+    try await waiter.value
+    #expect(waits.withLock { $0 } == 1)
+  }
+
+  @Test func aJobAlreadyCancelledAtAHeldGateNeverHearsOnWait() async throws {
+    let gate = OneAtATime()
+    let hold = Hold()
+    let waits = OSAllocatedUnfairLock(initialState: 0)
+    let countWait: @Sendable () -> Void = { waits.withLock { $0 += 1 } }
+    let holder = Task { try await gate.run { await hold.hold() } }
+    await hold.waitUntilHeld()
+
+    let job = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      try await gate.run(onWait: countWait) {}
+    }
+
+    await #expect(throws: CancellationError.self) { try await job.value }
+    #expect(waits.withLock { $0 } == 0)
+    #expect(await gate.waitingCount == 0)
+    await hold.letGo()
+    try await holder.value
   }
 
   @Test func aJobWhoseTaskIsAlreadyCancelledNeverRuns() async throws {

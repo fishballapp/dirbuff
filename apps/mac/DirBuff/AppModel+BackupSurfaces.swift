@@ -279,20 +279,16 @@ extension AppModel {
     await googleDidSignOut()
   }
 
-  /// Protect with a Password… and Change Password…; returns why not, for the sheet to show.
-  /// Settings reads the backup afresh either way: a change that failed after the Keychain took
-  /// the new password is pending, and the backup is protected by it.
-  func setBackupPassword(_ password: String) async -> String? {
+  /// Protect with a Password… and Change Password…, telling the sheet where it has got to.
+  /// Settings reads the backup afresh however it ends: a change that failed after the Keychain
+  /// took the new password is pending, and the backup is protected by it.
+  func setBackupPassword(
+    _ password: String, onProgress: @escaping @MainActor (BackupPasswordProgress) -> Void
+  ) async -> PasswordChangeResult {
     let backup = backup
-    do {
-      try await Task.detached { try await backup.setPassword(password) }.value
-    } catch {
-      logger.error("Couldn't set the password: \(error.localizedDescription, privacy: .public)")
-      await refresh()
-      return Self.explain(error)
+    return await runBackupKeyChange(onProgress: onProgress) { onWaiting, onStarted in
+      try await backup.setPassword(password, onWaiting: onWaiting, onStarted: onStarted)
     }
-    await refresh()
-    return nil
   }
 
   /// Whether the Keychain holds `password` as the backup's: a change cut short after it did is
@@ -301,30 +297,137 @@ extension AppModel {
     (try? backup.keychain.key()) == password
   }
 
-  /// Remove Password…, after asking.
-  func removeBackupPassword() async {
-    let alert = NSAlert()
-    alert.messageText = "Remove the backup's password?"
-    alert.informativeText =
-      "The backup then opens with no password: anyone who can open your Google account can read it. Nothing uploads again."
-    alert.addButton(withTitle: "Remove Password")
-    alert.addButton(withTitle: "Cancel")
-    NSApp.activate(ignoringOtherApps: true)
-    guard alert.runModal() == .alertFirstButtonReturn else { return }
-    let backup = backup
-    do {
-      try await Task.detached { try await backup.removePassword() }.value
-    } catch {
-      // Cut short after the Keychain let go of it, the next command finishes the removal.
-      if (try? backup.keychain.key()) == nil {
-        self.alert(
-          "The password is removed",
-          "Google Drive couldn't finish the change just now, so the next backup finishes it. The backup already opens with no password."
-        )
-      } else {
-        self.alert("Couldn't remove the password", Self.explain(error))
-      }
-    }
-    await refresh()
+  /// Drops the change of the backup's key, if it is still waiting its turn.
+  func cancelBackupPasswordChange() {
+    passwordChangeTask?.cancel()
   }
+
+  /// Remove Password…, after asking. Settings shows where it has got to, with Cancel until the key
+  /// itself starts changing.
+  func removeBackupPassword() async {
+    guard !isConfirmingPasswordRemoval, passwordChangeTask == nil else { return }
+    let isConfirmed: Bool = {
+      isConfirmingPasswordRemoval = true
+      defer { isConfirmingPasswordRemoval = false }
+      let alert = NSAlert()
+      alert.messageText = "Remove the backup's password?"
+      alert.informativeText =
+        "The backup then opens with no password: anyone who can open your Google account can read it. Nothing uploads again."
+      alert.addButton(withTitle: "Remove Password")
+      alert.addButton(withTitle: "Cancel")
+      NSApp.activate(ignoringOtherApps: true)
+      return alert.runModal() == .alertFirstButtonReturn
+    }()
+    guard isConfirmed, passwordChangeTask == nil else { return }
+    defer { passwordRemovalProgress = nil }
+    let backup = backup
+    let result = await runBackupKeyChange(
+      onProgress: { self.passwordRemovalProgress = $0 },
+      operation: { onWaiting, onStarted in
+        try await backup.removePassword(onWaiting: onWaiting, onStarted: onStarted)
+      })
+    guard case .failed(let words) = result else { return }
+    // Cut short after the Keychain let go of it, the next command finishes the removal.
+    if (try? backup.keychain.key()) == nil {
+      self.alert(
+        "The password is removed",
+        "Google Drive couldn't finish the change just now, so the next backup finishes it. The backup already opens with no password."
+      )
+    } else {
+      self.alert("Couldn't remove the password", words)
+    }
+  }
+
+  /// Settings' Cancel beside Remove Password…'s progress.
+  func cancelBackupPasswordRemoval() {
+    guard passwordRemovalProgress?.canCancel == true else { return }
+    passwordRemovalProgress = .cancelling
+    cancelBackupPasswordChange()
+  }
+
+  /// Changes the backup's key at once rather than after hours of backup: stops a running backup
+  /// and keeps the driver from starting another, runs `operation` once the repository is free,
+  /// then lets the driver go, so the stopped backup starts again with the new key. Until the key
+  /// itself starts changing (`onStarted` awaited on the main actor), `cancelBackupPasswordChange()`
+  /// drops it and changes nothing.
+  private func runBackupKeyChange(
+    onProgress: @escaping @MainActor (BackupPasswordProgress) -> Void,
+    operation:
+      @escaping @Sendable (
+        _ onWaiting: @escaping @Sendable () -> Void,
+        _ onStarted: @escaping @Sendable () async -> Void
+      ) async throws -> Void
+  ) async -> PasswordChangeResult {
+    guard passwordChangeTask == nil else { return .cancelled }
+    isBackupPausedForPasswordChange = true
+    scheduler?.afterChange.pause()
+    defer {
+      passwordChangeTask = nil
+      isBackupPausedForPasswordChange = false
+      scheduler?.afterChange.resume()
+    }
+    let isStoppingBackup = cancelRunningBackup()
+    let waiting: BackupPasswordProgress = {
+      if isStoppingBackup { return .stoppingBackup }
+      if let job = resticJob { return .waitingFor(.init(job)) }
+      if restoreRun != nil { return .waitingFor(.restore) }
+      return .waitingFor(.other)
+    }()
+    let isWaiting = isStoppingBackup || resticJob != nil || restoreRun != nil
+    onProgress(isWaiting ? waiting : .changingKey)
+    // `onStarted` awaits the main actor so Cancel closes before Drive or Keychain is touched;
+    // `onWaiting` still hops, so `tracking` ignores any late hop after `hasStarted`, cancel or end.
+    let tracking = KeyChangeTracking()
+    let task = Task.detached {
+      try await operation(
+        {
+          Task { @MainActor in
+            guard tracking.isListening, !tracking.hasStarted else { return }
+            onProgress(waiting)
+          }
+        },
+        {
+          await MainActor.run {
+            guard tracking.isListening else { return }
+            tracking.hasStarted = true
+            onProgress(.changingKey)
+          }
+        })
+    }
+    tracking.task = task
+    passwordChangeTask = task
+    defer { tracking.isOver = true }
+    do {
+      try await task.value
+      isBackupPasswordProtected = (try? backup.isPasswordProtected()) ?? isBackupPasswordProtected
+      Task { await self.refresh() }
+      return .saved
+    } catch is CancellationError where task.isCancelled {
+      return .cancelled
+    } catch {
+      logger.error(
+        "Couldn't change the backup's key: \(error.localizedDescription, privacy: .public)")
+      isBackupPasswordProtected = (try? backup.isPasswordProtected()) ?? isBackupPasswordProtected
+      Task { await self.refresh() }
+      return .failed(Self.explain(error))
+    }
+  }
+}
+
+/// How a change of the backup's key ended.
+enum PasswordChangeResult: Equatable {
+  case saved
+  case cancelled
+  /// Why, in words.
+  case failed(String)
+}
+
+/// Whether a key change's progress callbacks still count, and whether it has begun.
+@MainActor
+private final class KeyChangeTracking {
+  var task: Task<Void, any Error>?
+  var hasStarted = false
+  var isOver = false
+
+  var isListening: Bool { !isOver && task?.isCancelled == false }
 }

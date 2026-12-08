@@ -421,6 +421,153 @@ import os
     }
   }
 
+  @Test func aPasswordChangeCancelledWhileItWaitsChangesNothing() async throws {
+    let folderID = try fixture.addWearing("docs")
+    try scratch.file("docs/a.txt")
+    try await fixture.run(folderID)
+    let first = "correct horse battery"
+    try await backup.setPassword(first)
+    let (buff, hold) = (backup, Hold())
+    let waits = OSAllocatedUnfairLock(initialState: 0)
+    let starts = OSAllocatedUnfairLock(initialState: 0)
+    // Another command has the gate, as the weekly check would.
+    let holder = Task { try await buff.commands.run { await hold.hold() } }
+    await hold.waitUntilHeld()
+    let change = Task {
+      try await buff.setPassword(
+        "another long password",
+        onWaiting: { waits.withLock { $0 += 1 } }, onStarted: { starts.withLock { $0 += 1 } })
+    }
+    let removal = Task {
+      try await buff.removePassword(
+        onWaiting: { waits.withLock { $0 += 1 } }, onStarted: { starts.withLock { $0 += 1 } })
+    }
+    let queued = try await wait { await buff.commands.waitingCount == 2 }
+    #expect(queued, "The changes never queued behind the other command")
+    #expect(waits.withLock { $0 } == 2)
+
+    change.cancel()
+    removal.cancel()
+
+    // Both leave while the gate is still held; check bounded before awaiting so a regression fails
+    // instead of hanging.
+    let left = try await wait { await buff.commands.waitingCount == 0 }
+    #expect(left, "Cancelled changes stayed queued while the gate was held")
+    if !left { await hold.letGo() }
+    await #expect(throws: CancellationError.self) { try await change.value }
+    await #expect(throws: CancellationError.self) { try await removal.value }
+    await hold.letGo()
+    try await holder.value
+    #expect(starts.withLock { $0 } == 0)
+    #expect(try fixture.keychain.key() == first)
+    try await expectOnlyOpens(with: first)
+  }
+
+  /// `onStarted` is awaited before `openRepository` or any Keychain write, so a cancel that lands
+  /// during the handoff stops the change cleanly without touching Keychain or Drive.
+  @Test func aPasswordChangeCancelledDuringOnStartedChangesNothing() async throws {
+    let folderID = try fixture.addWearing("docs")
+    try scratch.file("docs/a.txt")
+    try await fixture.run(folderID)
+    let first = "correct horse battery"
+    try await backup.setPassword(first)
+    let (buff, entered, canFinish) = (backup, Signal(), Hold())
+    let change = Task {
+      try await buff.setPassword(
+        "another long password",
+        onStarted: {
+          await entered.send()
+          await canFinish.hold()
+        })
+    }
+    await entered.wait()
+
+    change.cancel()
+    await canFinish.letGo()
+
+    await #expect(throws: CancellationError.self) { try await change.value }
+    #expect(try fixture.keychain.key() == first)
+    #expect(try fixture.store.backupAccount()?.isKeyChangePending == false)
+    try await expectOnlyOpens(with: first)
+  }
+
+  /// A cancel while opening the repository leaves Keychain and the pending flag untouched.
+  @Test func aPasswordChangeCancelledWhileOpeningRepositoryChangesNothing() async throws {
+    let storage = HoldingStorage(local: LocalRepository(folder: fixture.repositoryFolder))
+    let backup = BackupBuff(
+      engine: fixture.engine, storage: storage, keychain: fixture.keychain,
+      executable: try resticExecutable(),
+      cacheDirectory: scratch.url.appendingPathComponent("cache"), home: fixture.home,
+      qualityOfService: .userInitiated)
+    let folderID = try fixture.addWearing("docs")
+    try scratch.file("docs/a.txt")
+    let located = try fixture.engine.locate(folderID: folderID)
+    let wear = try #require(try backup.wear(folderID: folderID))
+    _ = try await backup.run(
+      located, wear, context: RunContext(runID: nil, scheduledAt: fixtureNow))
+    let first = "correct horse battery"
+    try await backup.setPassword(first)
+    storage.isHolding.withLock { $0 = true }
+    let change = Task { try await backup.setPassword("another long password") }
+    await storage.hold.waitUntilHeld()
+
+    change.cancel()
+
+    await #expect(throws: CancellationError.self) { try await change.value }
+    #expect(try fixture.keychain.key() == first)
+    #expect(try fixture.store.backupAccount()?.isKeyChangePending == false)
+    try await expectOnlyOpens(with: first)
+  }
+
+  /// Settings stops a running backup to change the key: the change goes as soon as the backup
+  /// lets go, and the stopped backup is no failure.
+  @Test func aPasswordChangeWaitingBehindABackupGoesOnceTheBackupIsStopped() async throws {
+    let storage = HoldingStorage(local: LocalRepository(folder: fixture.repositoryFolder))
+    let backup = BackupBuff(
+      engine: fixture.engine, storage: storage, keychain: fixture.keychain,
+      executable: try resticExecutable(),
+      cacheDirectory: scratch.url.appendingPathComponent("cache"), home: fixture.home,
+      qualityOfService: .userInitiated)
+    let folderID = try fixture.addWearing("docs")
+    try scratch.file("docs/a.txt")
+    let located = try fixture.engine.locate(folderID: folderID)
+    let wear = try #require(try backup.wear(folderID: folderID))
+    _ = try await backup.run(
+      located, wear, context: RunContext(runID: nil, scheduledAt: fixtureNow))
+    try scratch.file("docs/b.txt")
+    storage.isHolding.withLock { $0 = true }
+    let later = fixtureNow.addingTimeInterval(3_600)
+    let run = Task {
+      try await backup.run(located, wear, context: RunContext(runID: nil, scheduledAt: later))
+    }
+    await storage.hold.waitUntilHeld()
+    let waits = OSAllocatedUnfairLock(initialState: 0)
+    let starts = OSAllocatedUnfairLock(initialState: 0)
+    let password = "correct horse battery"
+    let change = Task {
+      try await backup.setPassword(
+        password,
+        onWaiting: { waits.withLock { $0 += 1 } }, onStarted: { starts.withLock { $0 += 1 } })
+    }
+    let queued = try await wait { await backup.commands.waitingCount == 1 }
+    #expect(queued, "The change never queued behind the backup")
+    #expect(waits.withLock { $0 } == 1)
+    #expect(starts.withLock { $0 } == 0)
+
+    run.cancel()
+
+    await #expect(throws: CancellationError.self) { try await run.value }
+    try await change.value
+    #expect(starts.withLock { $0 } == 1)
+    #expect(try fixture.keychain.key() == password)
+    try await expectOnlyOpens(with: password)
+    let record = try fixture.record(folderID)
+    #expect(record.lastRunAt == fixtureNow)
+    #expect(record.failedRunsInARow == 0)
+    #expect(record.lastError == nil)
+    #expect(storage.notedFailures.withLock { $0 } == 0)
+  }
+
   /// The repository has one key, and it's `password`'s (nil: none).
   private func expectOnlyOpens(with password: String?) async throws {
     let keys = try await testRestic(in: scratch, password: password).keys()
@@ -640,6 +787,40 @@ private struct CancellingStorage: BackupStorage {
 
   func thisMac() async throws -> any BackupRepository {
     if isCancelling.withLock({ $0 }) { withUnsafeCurrentTask { $0?.cancel() } }
+    return local
+  }
+
+  func macs() async throws -> [BackedUpMac] { try await local.macs() }
+
+  func repository(of mac: BackedUpMac) async throws -> any BackupRepository {
+    try await local.repository(of: mac)
+  }
+
+  func noteFailure(_ error: any Error) async { notedFailures.withLock { $0 += 1 } }
+}
+
+/// A repository in a folder whose `thisMac`, once `isHolding`, holds the first task asking for
+/// it until that task is cancelled, as a long backup holds the gate; and which counts the
+/// failures it is told of.
+private struct HoldingStorage: BackupStorage {
+  let local: LocalRepository
+  let hold = Hold()
+  let isHolding = OSAllocatedUnfairLock(initialState: false)
+  let notedFailures = OSAllocatedUnfairLock(initialState: 0)
+
+  func thisMac() async throws -> any BackupRepository {
+    let shouldHold = isHolding.withLock { isHolding in
+      defer { isHolding = false }
+      return isHolding
+    }
+    if shouldHold {
+      await withTaskCancellationHandler {
+        await hold.hold()
+      } onCancel: { [hold] in
+        Task { await hold.letGo() }
+      }
+      try Task.checkCancellation()
+    }
     return local
   }
 

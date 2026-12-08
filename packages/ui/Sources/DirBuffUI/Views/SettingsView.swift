@@ -103,6 +103,7 @@ public struct SettingsView: View {
       LabeledContent {
         if backup.isSignedIn {
           Button("Sign Out…") { onBackupAction(.signOut) }
+            .disabled(backup.passwordRemoval != nil)
         } else {
           Button("Sign In with Google…") { onBackupAction(.signIn) }
         }
@@ -118,19 +119,35 @@ public struct SettingsView: View {
           "Bring a folder back from any Mac's backup in your Drive, on this Mac or a new one.")
       }
 
-      LabeledContent {
-        if backup.isPasswordProtected {
+      if let removal = backup.passwordRemoval {
+        VStack(alignment: .leading, spacing: 8) {
+          labelled("Password", backup.passwordLine)
           HStack(spacing: 8) {
-            Button("Change Password…") { onBackupAction(.changePassword) }
-            Button("Remove Password…") { onBackupAction(.removePassword) }
+            ProgressView().controlSize(.small)
+            Text(removal.removeText)
+              .font(.subheadline)
+              .foregroundStyle(Palette.inkTertiary)
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Cancel") { onBackupAction(.cancelPasswordRemoval) }
+              .disabled(!removal.canCancel)
           }
-          .disabled(!backup.isSignedIn)
-        } else {
-          Button("Protect with a Password…") { onBackupAction(.setPassword) }
-            .disabled(!backup.isSignedIn)
         }
-      } label: {
-        labelled("Password", backup.passwordLine)
+      } else {
+        LabeledContent {
+          if backup.isPasswordProtected {
+            HStack(spacing: 8) {
+              Button("Change Password…") { onBackupAction(.changePassword) }
+              Button("Remove Password…") { onBackupAction(.removePassword) }
+            }
+            .disabled(!backup.isSignedIn)
+          } else {
+            Button("Protect with a Password…") { onBackupAction(.setPassword) }
+              .disabled(!backup.isSignedIn)
+          }
+        } label: {
+          labelled("Password", backup.passwordLine)
+        }
       }
     } header: {
       SectionHead("Backup")

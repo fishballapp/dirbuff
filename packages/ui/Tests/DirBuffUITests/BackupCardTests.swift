@@ -67,7 +67,7 @@ import Testing
 
 @Suite struct PasswordSheetAfterAFailure {
   @Test func aFailureAfterTheKeychainChangedSaysThePasswordIsSet() {
-    let sheet = BackupPasswordSheetState(mode: .set, isSaving: true)
+    let sheet = BackupPasswordSheetState(mode: .set, progress: .changingKey)
       .afterFailure("Google Drive can't be reached.", isNewPasswordKept: true)
     #expect(sheet.isFinishing)
     #expect(!sheet.isSaving)
@@ -75,10 +75,23 @@ import Testing
   }
 
   @Test func aFailureBeforeItSaysWhy() {
-    let sheet = BackupPasswordSheetState(mode: .set, isSaving: true)
+    let sheet = BackupPasswordSheetState(mode: .set, progress: .changingKey)
       .afterFailure("Google Drive can't be reached.", isNewPasswordKept: false)
     #expect(!sheet.isFinishing)
     #expect(sheet.failure == "Google Drive can't be reached.")
+  }
+
+  @Test func cancelDropsTheChangeOnlyUntilTheKeyStartsChanging() {
+    let cancellable: [BackupPasswordProgress] = [
+      .stoppingBackup, .waitingFor(.check), .waitingFor(.upkeep), .waitingFor(.restore),
+      .waitingFor(.other),
+    ]
+    let settled: [BackupPasswordProgress] = [.changingKey, .cancelling]
+    #expect(cancellable.allSatisfy { $0.canCancel })
+    #expect(settled.allSatisfy { !$0.canCancel })
+    #expect(BackupPasswordSheetState(mode: .change).canCancel)
+    #expect(BackupPasswordSheetState(mode: .change, progress: .waitingFor(.check)).canCancel)
+    #expect(!BackupPasswordSheetState(mode: .change, progress: .changingKey).canCancel)
   }
 
   @Test func anEditAfterAFailureShowsWhatIsWrongNow() {

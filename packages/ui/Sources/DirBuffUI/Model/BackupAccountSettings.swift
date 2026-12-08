@@ -9,11 +9,17 @@ public struct BackupAccountSettings: Sendable, Equatable {
   public var account: String?
   /// Whether the backup opens only with a password, which this Mac keeps in its Keychain.
   public var isPasswordProtected: Bool
+  /// Where Remove Password… has got to, while it runs.
+  public var passwordRemoval: BackupPasswordProgress?
 
-  public init(isSignedIn: Bool, account: String? = nil, isPasswordProtected: Bool = false) {
+  public init(
+    isSignedIn: Bool, account: String? = nil, isPasswordProtected: Bool = false,
+    passwordRemoval: BackupPasswordProgress? = nil
+  ) {
     self.isSignedIn = isSignedIn
     self.account = account
     self.isPasswordProtected = isPasswordProtected
+    self.passwordRemoval = passwordRemoval
   }
 
   /// Under "Google Drive".
@@ -36,8 +42,68 @@ public struct BackupAccountSettings: Sendable, Equatable {
     case setPassword
     case changePassword
     case removePassword
+    /// Cancel, while Remove Password… still waits its turn.
+    case cancelPasswordRemoval
     /// Restore from Google Drive…: another Mac's backup, or this Mac's, into new folders.
     case restoreFromDrive
+  }
+}
+
+/// Where a change of the backup's password has got to. The key changes only once no other restic
+/// command holds the repository, so a running backup is stopped first, and anything else is
+/// waited for; until the change itself begins, it can be cancelled.
+public enum BackupPasswordProgress: Sendable, Equatable {
+  case stoppingBackup
+  case waitingFor(Wait)
+  case changingKey
+  case cancelling
+
+  /// What a change waits behind, other than a backup.
+  public enum Wait: Sendable, Equatable {
+    case check
+    case upkeep
+    case restore
+    case other
+
+    /// A backup is stopped, not waited for, so it has no wait of its own.
+    public init(_ busy: BackupBusy) {
+      switch busy {
+      case .check: self = .check
+      case .upkeep: self = .upkeep
+      case .backup: self = .other
+      }
+    }
+  }
+
+  /// Whether Cancel still drops the change: only until the key itself starts changing.
+  public var canCancel: Bool {
+    switch self {
+    case .stoppingBackup, .waitingFor: true
+    case .changingKey, .cancelling: false
+    }
+  }
+
+  /// Beside the spinner, in the password sheet.
+  public func changeText(for mode: BackupPasswordSheetState.Mode) -> String {
+    guard self == .changingKey else { return waitingText }
+    return mode == .set ? "Setting the backup's password…" : "Changing the backup's password…"
+  }
+
+  /// Beside the spinner, under Settings' Password.
+  public var removeText: String {
+    self == .changingKey ? "Removing the backup's password…" : waitingText
+  }
+
+  private var waitingText: String {
+    switch self {
+    case .stoppingBackup: "Pausing the current backup…"
+    case .waitingFor(.check): "Waiting for the weekly check to finish…"
+    case .waitingFor(.upkeep): "Waiting for the tidy-up to finish…"
+    case .waitingFor(.restore): "Waiting for the restore to finish…"
+    case .waitingFor(.other): "Waiting for another backup task to finish…"
+    case .changingKey: "Changing the backup's password…"
+    case .cancelling: "Cancelling…"
+    }
   }
 }
 
@@ -51,8 +117,8 @@ public struct BackupPasswordSheetState: Sendable, Equatable, Identifiable {
 
   public let id = UUID()
   public var mode: Mode
-  /// While the backup's keys change.
-  public var isSaving: Bool
+  /// Where the change has got to, while it runs.
+  public var progress: BackupPasswordProgress?
   /// Why the last try failed, in words.
   public var failure: String?
   /// The change failed after the Keychain took the new password: the backup opens with it, and
@@ -60,19 +126,26 @@ public struct BackupPasswordSheetState: Sendable, Equatable, Identifiable {
   public var isFinishing: Bool
 
   public init(
-    mode: Mode, isSaving: Bool = false, failure: String? = nil, isFinishing: Bool = false
+    mode: Mode, progress: BackupPasswordProgress? = nil, failure: String? = nil,
+    isFinishing: Bool = false
   ) {
     self.mode = mode
-    self.isSaving = isSaving
+    self.progress = progress
     self.failure = failure
     self.isFinishing = isFinishing
   }
+
+  /// While the change runs, from stopping a backup to the key's swap.
+  public var isSaving: Bool { progress != nil }
+
+  /// Whether Cancel is open: always, except once the key itself is changing.
+  public var canCancel: Bool { progress?.canCancel ?? true }
 
   /// After a try that failed: if the Keychain holds the new password, the change is pending and
   /// the next command finishes it, so the password is set; else why it failed.
   public func afterFailure(_ words: String, isNewPasswordKept: Bool) -> Self {
     var next = self
-    next.isSaving = false
+    next.progress = nil
     next.isFinishing = isNewPasswordKept
     next.failure = isNewPasswordKept ? nil : words
     return next

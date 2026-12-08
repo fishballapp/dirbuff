@@ -48,6 +48,12 @@ final class AppModel {
   var isSignedInToGoogle = false
   var googleAccount: String?
   var isBackupPasswordProtected = false
+  /// Where Remove Password… has got to while it runs, for Settings (`AppModel+BackupSurfaces`).
+  var passwordRemovalProgress: BackupPasswordProgress?
+  /// A change of the backup's key is under way: no backup starts until it's done.
+  @ObservationIgnored var isBackupPausedForPasswordChange = false
+  @ObservationIgnored var isConfirmingPasswordRemoval = false
+  @ObservationIgnored var passwordChangeTask: Task<Void, any Error>?
   var backupAttempts: [Int64: [BackupAttempt]] = [:]
   /// The Google sign-in sheet, on the main window while it's asked for (`AppModel+GoogleSignIn`).
   var signInSheet: GoogleSignInState?

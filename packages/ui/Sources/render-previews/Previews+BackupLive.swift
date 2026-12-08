@@ -201,6 +201,20 @@ func backupLivePreviews() -> [Preview] {
       settings(
         BackupAccountSettings(isSignedIn: true, account: account, isPasswordProtected: true)), nil
     ),
+    (
+      "live-settings-password-removing",
+      settings(
+        BackupAccountSettings(
+          isSignedIn: true, account: account, isPasswordProtected: true,
+          passwordRemoval: .stoppingBackup)), nil
+    ),
+    (
+      "live-settings-password-removing-key",
+      settings(
+        BackupAccountSettings(
+          isSignedIn: true, account: account, isPasswordProtected: true,
+          passwordRemoval: .changingKey)), nil
+    ),
 
     // The password sheet.
     (
@@ -225,7 +239,21 @@ func backupLivePreviews() -> [Preview] {
       "live-password-saving",
       AnyView(
         BackupPasswordSheet(
-          state: BackupPasswordSheetState(mode: .change, isSaving: true),
+          state: BackupPasswordSheetState(mode: .change, progress: .changingKey),
+          password: "orange kettle runway", confirmation: "orange kettle runway")), nil
+    ),
+    (
+      "live-password-stopping",
+      AnyView(
+        BackupPasswordSheet(
+          state: BackupPasswordSheetState(mode: .set, progress: .stoppingBackup),
+          password: "orange kettle runway", confirmation: "orange kettle runway")), nil
+    ),
+    (
+      "live-password-waiting",
+      AnyView(
+        BackupPasswordSheet(
+          state: BackupPasswordSheetState(mode: .change, progress: .waitingFor(.check)),
           password: "orange kettle runway", confirmation: "orange kettle runway")), nil
     ),
     (
