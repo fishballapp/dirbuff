@@ -633,8 +633,25 @@ import os
     let record = try fixture.record(folderID)
     #expect(record.failedRunsInARow == 2)
     #expect(record.failingSince != nil)
-    #expect(record.lastError?.contains("passwordDoesNotOpen") == true)
+    #expect(record.lastError == backupRunErrorMessage(BackupBuff.Failure.passwordDoesNotOpen))
     #expect(try fixture.store.backupRuns(runID: runID).map(\.snapshotID) == [nil])
+    #expect(
+      try fixture.store.backupAttempts(folderID: folderID, limit: 1).first?.error
+        == backupRunErrorMessage(BackupBuff.Failure.passwordDoesNotOpen))
+    // Recorded run errors stay concise for Drive causes and keep restic's full stderr for details;
+    // public log summaries never leak file paths or server text.
+    #expect(
+      backupRunErrorMessage(BridgeFailure.drive(.unreachable))
+        == "Google Drive couldn't be reached.")
+    #expect(
+      backupRunErrorMessage(ResticFailure.exited(.failed, message: "line 1\nline 2"))
+        == "line 1\nline 2")
+    let pathSummary = backupErrorLogSummary(
+      BackupBuff.Failure.cannotWrite(URL(fileURLWithPath: "/secret/path/file.txt")))
+    #expect(!pathSummary.contains("secret"))
+    let driveSummary = backupErrorLogSummary(
+      DriveProblem.rejected(status: 403, reason: "forbidden", message: "private detail"))
+    #expect(!driveSummary.contains("private detail"))
   }
 
   @Test func aRunWhoseSeriesWentWhileItRanRecordsNothing() throws {

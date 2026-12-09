@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import os
 
 /// Signing in to Google as a desktop app: the user approves in their browser, Google redirects to
 /// a one-off web server on 127.0.0.1, and the code in the redirect, proved by PKCE, is exchanged for
@@ -30,6 +31,7 @@ public actor GoogleSignIn: DriveAccessTokens {
 
   /// A token this close to expiring is renewed rather than risked.
   private static let renewalMargin: TimeInterval = 60
+  private static let logger = Logger(subsystem: "app.fishball.dirbuff", category: "drive")
 
   private let client: GoogleOAuthClient
   private let store: any RefreshTokenStore
@@ -37,9 +39,22 @@ public actor GoogleSignIn: DriveAccessTokens {
   private let openBrowser: @Sendable (URL) async -> Bool
   private let signInTimeout: Duration
   private let now: @Sendable () -> Date
+  private let pause: @Sendable (Duration) async throws -> Void
 
+  private var credentialGeneration: UInt64 = 0
   private var cached: (token: String, expires: Date)?
-  private var renewal: Task<String, any Error>?
+  private var renewal: ActiveRenewal?
+
+  /// Number of callers currently awaiting an in-flight token renewal (for tests).
+  var renewalWaiterCount: Int { renewal?.waiters.count ?? 0 }
+
+  private struct ActiveRenewal {
+    let id: UUID
+    let generation: UInt64
+    let transportRetry: DriveTransport.TransportRetry
+    let task: Task<Void, Never>
+    var waiters: [UUID: CheckedContinuation<String, any Error>] = [:]
+  }
 
   public init(
     client: GoogleOAuthClient,
@@ -51,12 +66,29 @@ public actor GoogleSignIn: DriveAccessTokens {
     signInTimeout: Duration = .seconds(300),
     now: @escaping @Sendable () -> Date = { Date() }
   ) {
+    self.init(
+      client: client, store: store, session: session, openBrowser: openBrowser,
+      signInTimeout: signInTimeout, now: now, pause: { try await Task.sleep(for: $0) })
+  }
+
+  init(
+    client: GoogleOAuthClient,
+    store: any RefreshTokenStore,
+    session: URLSession = .shared,
+    openBrowser: @escaping @Sendable (URL) async -> Bool = { url in
+      await MainActor.run { NSWorkspace.shared.open(url) }
+    },
+    signInTimeout: Duration = .seconds(300),
+    now: @escaping @Sendable () -> Date = { Date() },
+    pause: @escaping @Sendable (Duration) async throws -> Void
+  ) {
     self.client = client
     self.store = store
     self.session = session
     self.openBrowser = openBrowser
     self.signInTimeout = signInTimeout
     self.now = now
+    self.pause = pause
   }
 
   /// Whether a refresh token is stored. It may still turn out to be one Google has revoked.
@@ -109,6 +141,7 @@ public actor GoogleSignIn: DriveAccessTokens {
       throw DriveProblem.rejected(
         status: 200, reason: nil, message: "Google gave no refresh token")
     }
+    invalidateCredentials()
     try store.save(refreshToken)
     cached = (tokens.accessToken, now().addingTimeInterval(tokens.expiresIn))
   }
@@ -129,17 +162,114 @@ public actor GoogleSignIn: DriveAccessTokens {
   // MARK: Access tokens
 
   public func accessToken(forceRefresh: Bool) async throws -> String {
-    if !forceRefresh, let cached, cached.expires.timeIntervalSince(now()) > Self.renewalMargin {
-      return cached.token
-    }
-    if let renewal { return try await renewal.value }
-    let renewal = Task { try await renewAccessToken() }
-    self.renewal = renewal
-    defer { self.renewal = nil }
-    return try await renewal.value
+    try await accessToken(
+      forceRefresh: forceRefresh, rejectedToken: nil, transportRetry: .transient)
   }
 
-  private func renewAccessToken() async throws -> String {
+  func accessToken(
+    forceRefresh: Bool, rejectedToken: String? = nil,
+    transportRetry: DriveTransport.TransportRetry
+  ) async throws -> String {
+    while true {
+      if let cached, cached.expires.timeIntervalSince(now()) > Self.renewalMargin {
+        if !forceRefresh { return cached.token }
+        if let rejectedToken, cached.token != rejectedToken { return cached.token }
+      }
+      try Task.checkCancellation()
+      if let active = renewal {
+        do {
+          return try await waitForRenewal(active.id)
+        } catch DriveProblem.unreachable
+          where transportRetry == .includingOffline && active.transportRetry != .includingOffline
+        {
+          // An interactive refresh failed fast on `.notConnectedToInternet`; re-enter the loop so
+          // multiple upload callers coalesce onto one `.includingOffline` renewal.
+          continue
+        }
+      }
+      let generation = credentialGeneration
+      let renewalID = startRenewal(generation: generation, transportRetry: transportRetry)
+      return try await waitForRenewal(renewalID)
+    }
+  }
+
+  private func startRenewal(
+    generation: UInt64, transportRetry: DriveTransport.TransportRetry
+  ) -> UUID {
+    let renewalID = UUID()
+    let task = Task {
+      let result: Result<String, any Error>
+      do {
+        result = .success(
+          try await self.renewAccessToken(generation: generation, transportRetry: transportRetry))
+      } catch {
+        result = .failure(error)
+      }
+      self.finishRenewal(id: renewalID, result: result)
+    }
+    renewal = ActiveRenewal(
+      id: renewalID, generation: generation, transportRetry: transportRetry, task: task)
+    return renewalID
+  }
+
+  private func waitForRenewal(_ renewalID: UUID) async throws -> String {
+    let waiterID = UUID()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        guard !Task.isCancelled else {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        guard var active = renewal, active.id == renewalID else {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        active.waiters[waiterID] = continuation
+        renewal = active
+      }
+    } onCancel: {
+      Task { await self.cancelRenewalWaiter(renewalID: renewalID, waiterID: waiterID) }
+    }
+  }
+
+  private func cancelRenewalWaiter(renewalID: UUID, waiterID: UUID) {
+    guard var active = renewal, active.id == renewalID else { return }
+    if let continuation = active.waiters.removeValue(forKey: waiterID) {
+      continuation.resume(throwing: CancellationError())
+    }
+    if active.waiters.isEmpty {
+      renewal = nil
+      active.task.cancel()
+    } else {
+      renewal = active
+    }
+  }
+
+  private func finishRenewal(id: UUID, result: Result<String, any Error>) {
+    guard let active = renewal, active.id == id else { return }
+    renewal = nil
+    for continuation in active.waiters.values {
+      continuation.resume(with: result)
+    }
+  }
+
+  /// Drops cached credentials and cancels any in-flight renewal so an old account's response can
+  /// never overwrite a newer sign-in or delete its refresh token.
+  private func invalidateCredentials() {
+    credentialGeneration &+= 1
+    cached = nil
+    if let active = renewal {
+      renewal = nil
+      active.task.cancel()
+      for continuation in active.waiters.values {
+        continuation.resume(throwing: DriveProblem.signedOut)
+      }
+    }
+  }
+
+  private func renewAccessToken(
+    generation: UInt64, transportRetry: DriveTransport.TransportRetry
+  ) async throws -> String {
     guard let refreshToken = try store.load() else { throw DriveProblem.signedOut }
     let tokens: TokenReply
     do {
@@ -147,13 +277,15 @@ public actor GoogleSignIn: DriveAccessTokens {
         [
           "grant_type": "refresh_token", "refresh_token": refreshToken, "client_id": client.id,
           "client_secret": client.secret,
-        ])
+        ], transportRetry: transportRetry)
     } catch DriveProblem.rejected(_, "invalid_grant", _) {
-      // Revoked, unused for 6 months, or ended by a session policy: the token is dead for good.
+      // Only forget the stored token if credentials haven't been replaced while this request ran.
+      guard credentialGeneration == generation else { throw DriveProblem.signedOut }
       cached = nil
       try store.delete()
       throw DriveProblem.signedOut
     }
+    guard credentialGeneration == generation else { throw DriveProblem.signedOut }
     cached = (tokens.accessToken, now().addingTimeInterval(tokens.expiresIn))
     return tokens.accessToken
   }
@@ -164,7 +296,7 @@ public actor GoogleSignIn: DriveAccessTokens {
   /// way; the result says whether Google confirmed, which an offline Mac can't get.
   @discardableResult
   public func signOut() async throws -> Bool {
-    cached = nil
+    invalidateCredentials()
     guard let refreshToken = try store.load() else { return true }
     try store.delete()
     do {
@@ -197,8 +329,11 @@ public actor GoogleSignIn: DriveAccessTokens {
 
   /// A token request: its failures come back as `DriveProblem.rejected` carrying the OAuth error
   /// code (`invalid_grant`).
-  private func requestTokens(_ form: [String: String]) async throws -> TokenReply {
-    let (data, status) = try await postForm(Self.tokenEndpoint, form)
+  private func requestTokens(
+    _ form: [String: String], transportRetry: DriveTransport.TransportRetry = .none
+  ) async throws -> TokenReply {
+    let (data, status) = try await postForm(
+      Self.tokenEndpoint, form, transportRetry: transportRetry)
     do {
       return try JSONDecoder().decode(TokenReply.self, from: data)
     } catch {
@@ -208,27 +343,55 @@ public actor GoogleSignIn: DriveAccessTokens {
   }
 
   /// A form POST that succeeded, with its body and status; otherwise `.unreachable` for no answer
-  /// or a Google error, and `.rejected` carrying the OAuth error code for a refusal.
-  private func postForm(_ endpoint: URL, _ form: [String: String]) async throws -> (Data, Int) {
+  /// or a Google error, and `.rejected` carrying the OAuth error code for a refusal. When
+  /// `transportRetry` isn't `.none`, eligible transport drops, 429 and 5xx are retried with
+  /// backoff.
+  private func postForm(
+    _ endpoint: URL, _ form: [String: String],
+    transportRetry: DriveTransport.TransportRetry = .none
+  ) async throws -> (Data, Int) {
     var request = URLRequest(url: endpoint)
     request.httpMethod = "POST"
     request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
     request.httpBody = Data(Self.formEncoded(form).utf8)
 
-    let data: Data
-    let response: URLResponse
-    do {
-      (data, response) = try await session.data(for: request)
-    } catch {
-      try Task.checkCancellation()
-      throw DriveProblem.unreachable
+    var retries = 0
+    while true {
+      let data: Data
+      let response: URLResponse
+      do {
+        (data, response) = try await session.data(for: request)
+      } catch let transportError {
+        try Task.checkCancellation()
+        let nsError = transportError as NSError
+        guard DriveTransport.shouldRetry(transportError, policy: transportRetry),
+          retries < DriveTransport.maxTransportRetries
+        else {
+          Self.logger.error(
+            "Google token request failed: \(nsError.domain, privacy: .public) \(nsError.code) after \(retries) retries"
+          )
+          throw DriveProblem.unreachable
+        }
+        retries += 1
+        try await pause(DriveTransport.backoff(retry: retries - 1))
+        continue
+      }
+      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+      if (200..<300).contains(status) { return (data, status) }
+      if status >= 500 || status == 429 {
+        guard transportRetry != .none, retries < DriveTransport.maxTransportRetries else {
+          Self.logger.error(
+            "Google token request failed with HTTP \(status) after \(retries) retries")
+          throw DriveProblem.unreachable
+        }
+        retries += 1
+        try await pause(DriveTransport.backoff(retry: retries - 1))
+        continue
+      }
+      throw DriveProblem.rejected(
+        status: status, reason: (try? JSONDecoder().decode(OAuthError.self, from: data))?.error,
+        message: "Google refused the request")
     }
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    guard !(200..<300).contains(status) else { return (data, status) }
-    guard status < 500, status != 429 else { throw DriveProblem.unreachable }
-    throw DriveProblem.rejected(
-      status: status, reason: (try? JSONDecoder().decode(OAuthError.self, from: data))?.error,
-      message: "Google refused the request")
   }
 
   // MARK: Encoding

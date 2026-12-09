@@ -3,13 +3,14 @@ import Foundation
 
 /// Drive over HTTPS (API v3) with the `drive.file` token of `GoogleSignIn`.
 public struct DriveClient: DriveFiles {
-  /// How an upload goes: one request up to `multipartLimit`, in `chunkSize` pieces above it, and
-  /// over as many as `connections` connections at once.
+  /// How an upload goes: one request up to `multipartLimit` (over its own small-upload lane pool),
+  /// in `chunkSize` pieces above it, and over `connections` bulk resumable connections at once.
   public struct UploadPolicy: Sendable, Equatable {
     /// A restic pack (16 MiB and a little more, at restic's default pack size) goes up in one
     /// request after the session's start; a 16 MiB chunk left its last few hundred KB to a
-    /// second request, a round trip of seconds per pack. Four connections, one for each of the
-    /// bridge's (`DriveBridge.connections`).
+    /// second request, a round trip of seconds per pack. Four bulk connections match the bridge's
+    /// (`DriveBridge.connections`), while small multipart files (locks, indexes, snapshots) get
+    /// a separate lazy pool so they never stall behind packs.
     public static let standard = UploadPolicy(
       multipartLimit: 5_000_000, chunkSize: 128 << 20, connections: 4)
 
@@ -30,6 +31,11 @@ public struct DriveClient: DriveFiles {
   let transport: DriveTransport
   let uploads: UploadPolicy
   let lanes: UploadLanes
+  /// Separate lanes for multipart uploads (locks, indexes, snapshots, config, keys, small packs)
+  /// so a tiny lock refresh never multiplexes onto a connection busy uploading a 16+ MiB pack.
+  /// Sized to `uploads.connections + 1` so all bridge connections plus restic's lock refresher can
+  /// upload small files concurrently without sharing a session.
+  let smallLanes: UploadLanes
 
   public init(
     tokens: any DriveAccessTokens, session: URLSession = .shared,
@@ -46,6 +52,7 @@ public struct DriveClient: DriveFiles {
     transport = DriveTransport(session: session, tokens: tokens, pause: pause)
     self.uploads = uploads
     lanes = UploadLanes(count: uploads.connections, configuration: session.configuration)
+    smallLanes = UploadLanes(count: uploads.connections + 1, configuration: session.configuration)
   }
 
   static let api = URL(constant: "https://www.googleapis.com/drive/v3")
@@ -88,10 +95,13 @@ public struct DriveClient: DriveFiles {
   // MARK: Changing
 
   public func createFolder(named name: String, in parent: DriveFileID?) async throws -> DriveItem {
+    // Non-idempotent POST: don't retry blind on a lost transport reply; callers such as
+    // `BridgeServer.folderID` check existing children before creating again.
     try await json(
       .post, "files", query: ["fields": DriveItem.fields],
       body: FileMetadata(
-        name: name, parents: parent.map { [$0] }, mimeType: DriveItem.folderMimeType))
+        name: name, parents: parent.map { [$0] }, mimeType: DriveItem.folderMimeType),
+      transportRetry: .none)
   }
 
   public func delete(_ id: DriveFileID) async throws {
@@ -108,12 +118,19 @@ public struct DriveClient: DriveFiles {
     -> DriveItem
   {
     let metadata = FileMetadata(name: name, parents: [folder], mimeType: nil)
-    let stored = try await lanes.withLane { session in
-      var lane = transport
-      lane.session = session
-      return data.count <= uploads.multipartLimit
-        ? try await uploadInOneRequest(data, metadata, over: lane)
-        : try await uploadInChunks(data, metadata, over: lane)
+    let isMultipart = data.count <= uploads.multipartLimit
+    let pool = isMultipart ? smallLanes : lanes
+    let stored: DriveItem
+    do {
+      stored = try await pool.withLane { session in
+        var lane = transport
+        lane.session = session
+        return isMultipart
+          ? try await uploadInOneRequest(data, metadata, over: lane)
+          : try await uploadInChunks(data, metadata, over: lane)
+      }
+    } catch is DriveTransport.TokenUnreachable {
+      throw DriveProblem.unreachable
     }
     return try await verify(stored, holds: data)
   }
@@ -123,15 +140,25 @@ public struct DriveClient: DriveFiles {
   /// Drive reports a checksum of what it kept; a file whose checksum isn't the one of the bytes
   /// sent is removed rather than left behind as a lie.
   private func verify(_ stored: DriveItem, holds data: Data) async throws -> DriveItem {
-    let (sent, kept) =
-      stored.sha256Checksum != nil
-      ? (Self.hex(SHA256.hash(data: data)), stored.sha256Checksum)
-      : (Self.hex(Insecure.MD5.hash(data: data)), stored.md5Checksum)
+    let (sent, kept) = Self.checksumPair(stored, for: data)
     guard kept?.lowercased() == sent else {
       try? await delete(stored.id)
       throw DriveProblem.checksumMismatch(sent: sent, stored: kept)
     }
     return stored
+  }
+
+  static func checksumMatches(_ stored: DriveItem, holds data: Data) -> Bool {
+    let (sent, kept) = checksumPair(stored, for: data)
+    return kept?.lowercased() == sent
+  }
+
+  private static func checksumPair(_ stored: DriveItem, for data: Data) -> (
+    sent: String, kept: String?
+  ) {
+    stored.sha256Checksum != nil
+      ? (hex(SHA256.hash(data: data)), stored.sha256Checksum)
+      : (hex(Insecure.MD5.hash(data: data)), stored.md5Checksum)
   }
 
   private static func hex(_ digest: some Sequence<UInt8>) -> String {
@@ -174,10 +201,12 @@ public struct DriveClient: DriveFiles {
   }
 
   private func json<Reply: Decodable>(
-    _ method: Method, _ path: String, query: [String: String] = [:], body: (any Encodable)? = nil
+    _ method: Method, _ path: String, query: [String: String] = [:], body: (any Encodable)? = nil,
+    transportRetry: DriveTransport.TransportRetry = .transient
   ) async throws -> Reply {
     let request = try Self.request(method, path, query: query, body: body)
-    return try Self.decode(Reply.self, from: try await transport.send(request))
+    return try Self.decode(
+      Reply.self, from: try await transport.send(request, transportRetry: transportRetry))
   }
 
   static func decode<Reply: Decodable>(_ type: Reply.Type, from reply: DriveTransport.Reply) throws
@@ -201,7 +230,7 @@ public struct DriveClient: DriveFiles {
   }
 
   /// Inside a Drive query's quotes, `\` and `'` need a backslash.
-  private static func escaped(_ value: String) -> String {
+  static func escaped(_ value: String) -> String {
     value.replacing("\\", with: "\\\\").replacing("'", with: "\\'")
   }
 }

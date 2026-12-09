@@ -260,7 +260,8 @@ public struct BackupBuff: BuffModule {
       await storage.noteFailure(error)
       do {
         try store.recordBackupFailure(
-          String(describing: error), for: record, runID: context.runID, startedAt: now, at: Date())
+          backupRunErrorMessage(error),
+          for: record, runID: context.runID, startedAt: now, at: Date())
       } catch let recording {
         Self.logger.error(
           "Couldn't record a failed backup: \(String(describing: recording), privacy: .public)")

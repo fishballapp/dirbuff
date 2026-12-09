@@ -58,13 +58,28 @@ enum StubReply: Sendable {
 /// handler, so tests running side by side don't see each other's requests.
 final class StubNetwork: URLProtocol, @unchecked Sendable {
   typealias Handler = @Sendable (StubRequest) -> StubReply
+  typealias AsyncHandler = @Sendable (StubRequest) async -> StubReply
 
-  private static let handlers = Locked<[String: Handler]>([:])
+  private enum Responder: Sendable {
+    case sync(Handler)
+    case async(AsyncHandler)
+  }
+
+  private static let handlers = Locked<[String: Responder]>([:])
   private static let header = "X-Stub-Network"
+  private let inFlight = Locked<Task<Void, Never>?>(nil)
 
   static func session(_ handler: @escaping Handler) -> URLSession {
+    makeSession(.sync(handler))
+  }
+
+  static func asyncSession(_ handler: @escaping AsyncHandler) -> URLSession {
+    makeSession(.async(handler))
+  }
+
+  private static func makeSession(_ responder: Responder) -> URLSession {
     let id = UUID().uuidString
-    handlers.withValue { $0[id] = handler }
+    handlers.withValue { $0[id] = responder }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [StubNetwork.self]
     configuration.httpAdditionalHeaders = [header: id]
@@ -73,11 +88,17 @@ final class StubNetwork: URLProtocol, @unchecked Sendable {
 
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  override func stopLoading() {}
+
+  override func stopLoading() {
+    inFlight.withValue { task in
+      task?.cancel()
+      task = nil
+    }
+  }
 
   override func startLoading() {
     let headers = request.allHTTPHeaderFields ?? [:]
-    guard let id = headers[Self.header], let handler = Self.handlers.withValue({ $0[id] }),
+    guard let id = headers[Self.header], let responder = Self.handlers.withValue({ $0[id] }),
       let url = request.url
     else {
       client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
@@ -86,7 +107,21 @@ final class StubNetwork: URLProtocol, @unchecked Sendable {
     let stubbed = StubRequest(
       method: request.httpMethod ?? "GET", url: url,
       headers: headers.filter { $0.key != Self.header }, body: Self.body(of: request))
-    switch handler(stubbed) {
+    switch responder {
+    case .sync(let handler):
+      deliver(handler(stubbed), for: url)
+    case .async(let handler):
+      let task = Task { @Sendable in
+        let reply = await handler(stubbed)
+        guard !Task.isCancelled else { return }
+        self.deliver(reply, for: url)
+      }
+      inFlight.withValue { $0 = task }
+    }
+  }
+
+  private func deliver(_ reply: StubReply, for url: URL) {
+    switch reply {
     case .failure(let code):
       client?.urlProtocol(self, didFailWithError: URLError(code))
     case .reply(let status, let replyHeaders, let body):

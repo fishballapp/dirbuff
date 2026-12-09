@@ -21,6 +21,11 @@ final class UploadLanes: @unchecked Sendable {
     for session in sessions { session?.finishTasksAndInvalidate() }
   }
 
+  /// How many uploads are currently running across this pool's lanes.
+  var activeCount: Int {
+    lock.withLock { uploads.reduce(0, +) }
+  }
+
   /// Runs `body` with the session of the lane with the fewest uploads under way.
   func withLane<Value>(_ body: (URLSession) async throws -> Value) async throws -> Value {
     let (lane, session) = take()

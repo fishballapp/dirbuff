@@ -222,6 +222,56 @@ func makeClient(
     #expect(pauses.withValue { $0 }.isEmpty)
   }
 
+  @Test func permanentTransportErrorsFailWithoutWaiting() async throws {
+    let (client, pauses) = makeClient { _ in .failure(.serverCertificateUntrusted) }
+    await #expect(throws: DriveProblem.unreachable) { try await client.metadata(of: "x1") }
+    #expect(pauses.withValue { $0 }.isEmpty)
+  }
+
+  @Test func transientTransportDropsAreRetriedAndGoThrough() async throws {
+    let calls = Locked(0)
+    let (client, pauses) = makeClient { _ in
+      calls.increment() <= 2 ? .failure(.timedOut) : .json(200, itemJSON("x1"))
+    }
+    #expect(try await client.metadata(of: "x1").id == "x1")
+    #expect(pauses.withValue { $0 }.count == 2)
+  }
+
+  @Test func repeatedTransportDropsGiveUpAfterMaxTransportRetries() async throws {
+    let (client, pauses) = makeClient { _ in .failure(.timedOut) }
+    await #expect(throws: DriveProblem.unreachable) { try await client.metadata(of: "x1") }
+    #expect(pauses.withValue { $0 }.count == DriveTransport.maxTransportRetries)
+  }
+
+  @Test func createFolderDoesNotRetryTransportDrops() async throws {
+    let calls = Locked(0)
+    let (client, pauses) = makeClient { _ in
+      _ = calls.increment()
+      return .failure(.timedOut)
+    }
+    await #expect(throws: DriveProblem.unreachable) {
+      try await client.createFolder(named: "data", in: "root")
+    }
+    #expect(calls.withValue { $0 } == 1)
+    #expect(pauses.withValue { $0 }.isEmpty)
+  }
+
+  @Test func cancellingDuringTransportBackoffStopsImmediately() async throws {
+    let paused = Signal()
+    let client = DriveClient(
+      tokens: FixedTokens(),
+      session: StubNetwork.session { _ in .failure(.timedOut) },
+      uploads: .standard,
+      pause: { _ in
+        await paused.send()
+        try await Task.sleep(for: .seconds(60))
+      })
+    let call = Task { try await client.metadata(of: "x1") }
+    await paused.wait()
+    call.cancel()
+    await #expect(throws: CancellationError.self) { try await call.value }
+  }
+
   // MARK: Tokens
 
   /// Hands out tokens and remembers who asked for a new one.
@@ -240,6 +290,21 @@ func makeClient(
     }
     #expect(try await client.metadata(of: "x1").id == "x1")
     #expect(tokens.refreshes.withValue { $0 } == 1)
+  }
+
+  @Test func a401FollowedByATransportDropOnlyForcesOneTokenRefresh() async throws {
+    let tokens = CountingTokens()
+    let calls = Locked(0)
+    let (client, pauses) = makeClient(tokens: tokens) { _ in
+      switch calls.increment() {
+      case 1: return .reply(401)
+      case 2: return .failure(.timedOut)
+      default: return .json(200, itemJSON("x1"))
+      }
+    }
+    #expect(try await client.metadata(of: "x1").id == "x1")
+    #expect(tokens.refreshes.withValue { $0 } == 1)
+    #expect(pauses.withValue { $0 }.count == 1)
   }
 
   @Test func aTokenRefusedAgainMeansSignedOut() async throws {

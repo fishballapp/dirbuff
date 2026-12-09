@@ -41,7 +41,7 @@ extension AppModel {
       googleAccount = try await DriveClient(tokens: googleSignIn).about().email
     } catch {
       logger.info(
-        "Couldn't read the Google account: \(error.localizedDescription, privacy: .public)")
+        "Couldn't read the Google account: \(backupErrorLogSummary(error), privacy: .public)")
     }
   }
 
@@ -406,7 +406,7 @@ extension AppModel {
       return .cancelled
     } catch {
       logger.error(
-        "Couldn't change the backup's key: \(error.localizedDescription, privacy: .public)")
+        "Couldn't change the backup's key: \(backupErrorLogSummary(error), privacy: .public)")
       isBackupPasswordProtected = (try? backup.isPasswordProtected()) ?? isBackupPasswordProtected
       Task { await self.refresh() }
       return .failed(Self.explain(error))

@@ -234,6 +234,168 @@ private final class FakeUploadServer: @unchecked Sendable {
     #expect(try await lanes.withLane { $0 } === first)
   }
 
+  @Test func smallUploadsUseSmallLanesWhileBulkLanesAreBusy() async throws {
+    let policy = DriveClient.UploadPolicy(
+      multipartLimit: 1000, chunkSize: Self.quantum, connections: 1)
+    let server = FakeUploadServer()
+    let bulkHold = Hold()
+    let heldOnce = Locked(false)
+    let observed = Locked<(bulkActive: Int, smallActive: Int)?>(nil)
+    let clientHolder = Locked<DriveClient?>(nil)
+    let smallData = Data("lock-body".utf8)
+    let client = DriveClient(
+      tokens: FixedTokens(),
+      session: StubNetwork.asyncSession { request in
+        if request.query["uploadType"] == "multipart" {
+          if let client = clientHolder.withValue({ $0 }) {
+            observed.withValue {
+              $0 = (client.lanes.activeCount, client.smallLanes.activeCount)
+            }
+          }
+          return .json(
+            200, itemJSON("lock-1", size: smallData.count, sha256: sha256(smallData)))
+        }
+        if request.method == "PUT",
+          heldOnce.withValue({
+            let was = $0
+            $0 = true
+            return !was
+          })
+        {
+          await bulkHold.hold()
+        }
+        return server.handle(request)
+      },
+      uploads: policy,
+      pause: { _ in })
+    clientHolder.withValue { $0 = client }
+    let bulkTask = Task { try await client.upload(Self.large, named: "pack", in: "folder") }
+    await bulkHold.waitUntilHeld()
+    let lock = try await client.upload(smallData, named: "lock", in: "folder")
+    await bulkHold.letGo()
+    _ = try await bulkTask.value
+    #expect(lock.id == "lock-1")
+    let counts = try #require(observed.withValue { $0 })
+    #expect(counts.bulkActive == 1)
+    #expect(counts.smallActive == 1)
+  }
+
+  @Test func aMultipartUploadWhoseReplyWasLostIsNotUploadedTwice() async throws {
+    let data = Data("lock-body".utf8)
+    let posts = Locked(0)
+    let lookups = Locked(0)
+    let (client, pauses) = makeClient(uploads: Self.policy) { request in
+      if request.method == "POST", request.query["uploadType"] == "multipart" {
+        // Drive commits the file, then the reply times out before reaching DirBuff.
+        _ = posts.increment()
+        return .failure(.timedOut)
+      }
+      if request.method == "GET", request.url.path == "/drive/v3/files" {
+        _ = lookups.increment()
+        return .json(
+          200,
+          #"{"files": [\#(itemJSON("committed-1", name: "lock", size: data.count, sha256: sha256(data)))]}"#
+        )
+      }
+      return .reply(500)
+    }
+    let stored = try await client.upload(data, named: "lock", in: "folder")
+    #expect(stored.id == "committed-1")
+    #expect(posts.withValue { $0 } == 1)
+    #expect(lookups.withValue { $0 } == 1)
+    #expect(pauses.withValue { $0 }.count == 1)
+  }
+
+  @Test(arguments: [URLError.Code.timedOut, .notConnectedToInternet])
+  func aMultipartUploadThatNeverArrivedRecoversAfterLookup(code: URLError.Code) async throws {
+    let data = Data("lock-body".utf8)
+    let posts = Locked(0)
+    let (client, pauses) = makeClient(uploads: Self.policy) { request in
+      if request.method == "GET", request.url.path == "/drive/v3/files" {
+        return .json(200, #"{"files": []}"#)
+      }
+      return posts.increment() == 1
+        ? .failure(code) : .json(200, itemJSON("f1", size: data.count, sha256: sha256(data)))
+    }
+    #expect(try await client.upload(data, named: "lock", in: "folder").id == "f1")
+    #expect(posts.withValue { $0 } == 2)
+    #expect(pauses.withValue { $0 }.count == 1)
+  }
+
+  @Test func permanentTransportErrorsFailUploadsWithoutRetrying() async throws {
+    let (client, pauses) = makeClient(uploads: Self.policy) { _ in
+      .failure(.serverCertificateUntrusted)
+    }
+    await #expect(throws: DriveProblem.unreachable) {
+      try await client.upload(Data("lock".utf8), named: "lock", in: "folder")
+    }
+    await #expect(throws: DriveProblem.unreachable) {
+      try await client.upload(Self.large, named: "big", in: "folder")
+    }
+    #expect(pauses.withValue { $0 }.isEmpty)
+  }
+
+  @Test(arguments: [URLError.Code.timedOut, .notConnectedToInternet])
+  func aResumableSessionStartRecoversFromATransportDrop(code: URLError.Code) async throws {
+    let server = FakeUploadServer()
+    let starts = Locked(0)
+    let (client, pauses) = makeClient(uploads: Self.policy) { request in
+      if request.query["uploadType"] == "resumable", starts.increment() == 1 {
+        return .failure(code)
+      }
+      return server.handle(request)
+    }
+    let item = try await client.upload(Self.large, named: "big", in: "folder")
+    #expect(item.size == Int64(Self.large.count))
+    #expect(pauses.withValue { $0 }.count == 1)
+  }
+
+  private final class MemoryTokens: RefreshTokenStore {
+    private let value: Locked<String?>
+    init(_ token: String?) { value = Locked(token) }
+    func load() throws -> String? { value.withValue { $0 } }
+    func save(_ token: String) throws { value.withValue { $0 = token } }
+    func delete() throws { value.withValue { $0 = nil } }
+  }
+
+  @Test func anUploadRecoversFromAnOfflineTokenRefreshOnWake() async throws {
+    let data = Data("lock-body".utf8)
+    let tokenCalls = Locked(0)
+    let tokenPauses = Locked<[Duration]>([])
+    let signIn = GoogleSignIn(
+      client: GoogleOAuthClient(id: "cid", secret: "sec"),
+      store: MemoryTokens("refresh-1"),
+      session: StubNetwork.session { _ in
+        if tokenCalls.increment() == 1 { return .failure(.notConnectedToInternet) }
+        return .json(
+          200, #"{"access_token": "wake-token", "expires_in": 3600, "token_type": "Bearer"}"#)
+      },
+      pause: { duration in tokenPauses.withValue { $0.append(duration) } })
+    let (client, _) = makeClient(tokens: signIn, uploads: Self.policy) { request in
+      #expect(request.header("Authorization") == "Bearer wake-token")
+      return .json(200, itemJSON("f1", size: data.count, sha256: sha256(data)))
+    }
+    #expect(try await client.upload(data, named: "lock", in: "folder").id == "f1")
+    #expect(tokenPauses.withValue { $0 }.count == 1)
+  }
+
+  @Test func aDeadTokenEndpointDoesNotMultiplyResumableUploadRetries() async throws {
+    let tokenCalls = Locked(0)
+    let signIn = GoogleSignIn(
+      client: GoogleOAuthClient(id: "cid", secret: "sec"),
+      store: MemoryTokens("refresh-1"),
+      session: StubNetwork.session { _ in
+        _ = tokenCalls.increment()
+        return .reply(503)
+      },
+      pause: { _ in })
+    let (client, _) = makeClient(tokens: signIn, uploads: Self.policy) { _ in .reply(200) }
+    await #expect(throws: DriveProblem.unreachable) {
+      try await client.upload(Self.large, named: "big", in: "folder")
+    }
+    #expect(tokenCalls.withValue { $0 } == 1 + DriveTransport.maxTransportRetries)
+  }
+
   @Test func chunkSizesAreMultiplesOfTwoHundredFiftySixKibibytes() {
     #expect(DriveClient.UploadPolicy.standard.chunkSize == 128 << 20)
     #expect(DriveClient.UploadPolicy(multipartLimit: 0, chunkSize: 300_000).chunkSize == 262_144)

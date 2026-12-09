@@ -137,7 +137,7 @@ extension AppModel: AfterChangeWork {
       return .cancelled
     } catch {
       logger.error(
-        "Backup of folder \(folderID) failed: \(error.localizedDescription, privacy: .public)")
+        "Backup of folder \(folderID) failed: \(backupErrorLogSummary(error), privacy: .public)")
       return .failed
     }
   }
@@ -203,7 +203,7 @@ extension AppModel: AfterChangeWork {
         if try !onlyIfDue || backup.isCheckDue() { try await backup.check() }
       }.value
     } catch {
-      logger.error("Backup's check failed: \(error.localizedDescription, privacy: .public)")
+      logger.error("Backup's check failed: \(backupErrorLogSummary(error), privacy: .public)")
     }
     await refresh()
     await backupDidChange()

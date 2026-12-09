@@ -282,15 +282,176 @@ private func browser(
     }
   }
 
-  @Test(arguments: [StubReply.failure(.notConnectedToInternet), .reply(503), .reply(429)])
-  func noAnswerFromGoogleKeepsTheUserSignedIn(answer: StubReply) async throws {
+  @Test func offlineTokenRefreshFailsWithoutWaitingAndKeepsTheUserSignedIn() async throws {
     let store = MemoryTokenStore("refresh-9")
+    let pauses = Locked<[Duration]>([])
     let signIn = GoogleSignIn(
-      client: client, store: store, session: StubNetwork.session { _ in answer })
+      client: client, store: store,
+      session: StubNetwork.session { _ in .failure(.notConnectedToInternet) },
+      pause: { duration in pauses.withValue { $0.append(duration) } })
     await #expect(throws: DriveProblem.unreachable) {
       try await signIn.accessToken(forceRefresh: false)
     }
     #expect(try store.load() == "refresh-9")
+    #expect(pauses.withValue { $0 }.isEmpty)
+  }
+
+  @Test(arguments: [StubReply.reply(503), .reply(429)])
+  func serverErrorsOnTokenRefreshGiveUpAfterRetriesAndKeepTheUserSignedIn(answer: StubReply)
+    async throws
+  {
+    let store = MemoryTokenStore("refresh-9")
+    let pauses = Locked<[Duration]>([])
+    let signIn = GoogleSignIn(
+      client: client, store: store, session: StubNetwork.session { _ in answer },
+      pause: { duration in pauses.withValue { $0.append(duration) } })
+    await #expect(throws: DriveProblem.unreachable) {
+      try await signIn.accessToken(forceRefresh: false)
+    }
+    #expect(try store.load() == "refresh-9")
+    #expect(pauses.withValue { $0 }.count == DriveTransport.maxTransportRetries)
+  }
+
+  @Test(arguments: [StubReply.failure(.timedOut), .reply(503)])
+  func aTransientFailureOnTokenRefreshIsRetried(failure: StubReply) async throws {
+    let calls = Locked(0)
+    let pauses = Locked<[Duration]>([])
+    let signIn = GoogleSignIn(
+      client: client, store: MemoryTokenStore("refresh-9"),
+      session: StubNetwork.session { _ in
+        calls.increment() <= 2 ? failure : tokenJSON(access: "recovered", refresh: nil)
+      },
+      pause: { duration in pauses.withValue { $0.append(duration) } })
+    #expect(try await signIn.accessToken(forceRefresh: false) == "recovered")
+    #expect(pauses.withValue { $0 }.count == 2)
+  }
+
+  @Test func signInCodeExchangeAndSignOutRevokeDoNotRetry() async throws {
+    let exchangeCalls = Locked(0)
+    let exchangePauses = Locked<[Duration]>([])
+    let signIn = GoogleSignIn(
+      client: client, store: MemoryTokenStore(),
+      session: StubNetwork.session { _ in
+        _ = exchangeCalls.increment()
+        return .reply(503)
+      },
+      openBrowser: browser { "code=c&state=\($0)" },
+      pause: { duration in exchangePauses.withValue { $0.append(duration) } })
+    await #expect(throws: DriveProblem.unreachable) { try await signIn.signIn() }
+    #expect(exchangeCalls.withValue { $0 } == 1)
+    #expect(exchangePauses.withValue { $0 }.isEmpty)
+
+    let revokeCalls = Locked(0)
+    let revokePauses = Locked<[Duration]>([])
+    let revoker = GoogleSignIn(
+      client: client, store: MemoryTokenStore("refresh-9"),
+      session: StubNetwork.session { _ in
+        _ = revokeCalls.increment()
+        return .reply(503)
+      },
+      pause: { duration in revokePauses.withValue { $0.append(duration) } })
+    #expect(try await !revoker.signOut())
+    #expect(revokeCalls.withValue { $0 } == 1)
+    #expect(revokePauses.withValue { $0 }.isEmpty)
+  }
+
+  @Test func cancellingOneTokenWaiterStopsItWithoutCancellingOtherWaiters() async throws {
+    let hold = Hold()
+    let calls = Locked(0)
+    let signIn = GoogleSignIn(
+      client: client, store: MemoryTokenStore("refresh-9"),
+      session: StubNetwork.session { _ in
+        calls.increment() == 1 ? .reply(503) : tokenJSON(access: "fresh", refresh: nil)
+      },
+      pause: { _ in await hold.hold() })
+    let cancelled = Task { try await signIn.accessToken(forceRefresh: false) }
+    await hold.waitUntilHeld()
+    let kept = Task { try await signIn.accessToken(forceRefresh: false) }
+    #expect(try await wait { await signIn.renewalWaiterCount == 2 })
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    await hold.letGo()
+    #expect(try await kept.value == "fresh")
+  }
+
+  @Test func cancellingTheLastTokenWaiterCancelsTheInFlightBackoff() async throws {
+    let paused = Signal()
+    let signIn = GoogleSignIn(
+      client: client, store: MemoryTokenStore("refresh-9"),
+      session: StubNetwork.session { _ in .reply(503) },
+      pause: { _ in
+        await paused.send()
+        try await Task.sleep(for: .seconds(60))
+      })
+    let waiter = Task { try await signIn.accessToken(forceRefresh: false) }
+    await paused.wait()
+    waiter.cancel()
+    await #expect(throws: CancellationError.self) { try await waiter.value }
+  }
+
+  @Test func signOutDuringARenewalCannotRestoreOldTokenOrDeleteANewRefreshToken() async throws {
+    let hold = Hold()
+    let store = MemoryTokenStore("old-refresh")
+    let signIn = GoogleSignIn(
+      client: client, store: store,
+      session: StubNetwork.asyncSession { request in
+        if request.url.path == "/revoke" { return .reply(200) }
+        await hold.hold()
+        return oauthError("invalid_grant")
+      },
+      pause: { _ in })
+
+    let staleAttempt = Task { try await signIn.accessToken(forceRefresh: false) }
+    await hold.waitUntilHeld()
+    try await signIn.signOut()
+    try store.save("new-refresh")
+    await hold.letGo()
+    await #expect(throws: DriveProblem.signedOut) { try await staleAttempt.value }
+    #expect(try await signIn.isSignedIn())
+    #expect(try store.load() == "new-refresh")
+
+    // A stale 200 after sign-out must not populate the cache either.
+    let staleHold = Hold()
+    let staleStore = MemoryTokenStore("old-refresh")
+    let staleSignIn = GoogleSignIn(
+      client: client, store: staleStore,
+      session: StubNetwork.asyncSession { request in
+        if request.url.path == "/revoke" { return .reply(200) }
+        if form(request)["refresh_token"] == "new-refresh" {
+          return tokenJSON(access: "fresh-account", refresh: nil)
+        }
+        await staleHold.hold()
+        return tokenJSON(access: "stale-access", refresh: nil)
+      },
+      pause: { _ in })
+    let oldAttempt = Task { try await staleSignIn.accessToken(forceRefresh: false) }
+    await staleHold.waitUntilHeld()
+    try await staleSignIn.signOut()
+    try staleStore.save("new-refresh")
+    await staleHold.letGo()
+    await #expect(throws: DriveProblem.signedOut) { try await oldAttempt.value }
+    #expect(try await staleSignIn.accessToken(forceRefresh: false) == "fresh-account")
+  }
+
+  @Test func aDelayed401ForAnAlreadyReplacedTokenReusesTheFreshToken() async throws {
+    let calls = Locked(0)
+    let signIn = GoogleSignIn(
+      client: client, store: MemoryTokenStore("refresh-9"),
+      session: StubNetwork.session { _ in
+        tokenJSON(access: "token-\(calls.increment())", refresh: nil)
+      },
+      pause: { _ in })
+    let initial = try await signIn.accessToken(forceRefresh: false)
+    #expect(initial == "token-1")
+    // First caller sees 401 on token-1 and refreshes to token-2.
+    let refreshed = try await signIn.accessToken(
+      forceRefresh: true, rejectedToken: initial, transportRetry: .transient)
+    #expect(refreshed == "token-2")
+    // Second concurrent caller also got 401 on token-1 and reuses token-2 without refreshing again.
+    let reused = try await signIn.accessToken(
+      forceRefresh: true, rejectedToken: initial, transportRetry: .transient)
+    #expect(reused == "token-2")
+    #expect(calls.withValue { $0 } == 2)
   }
 
   @Test func valuesWithSymbolsSurviveTheFormEncoding() async throws {

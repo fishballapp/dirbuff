@@ -1,9 +1,9 @@
 import Foundation
 
-/// The two ways a file reaches Drive. A small one goes in a single multipart request. A large one
-/// goes through a resumable session in chunks; a chunk that gets no answer, or Google's own error,
-/// is not guessed at: the session is asked how much it has. Each upload goes over one lane's
-/// transport, so uploads at the same time don't share a connection.
+/// The two ways a file reaches Drive. A small one goes in a single multipart request over the
+/// small-upload lane pool. A large one goes through a resumable session in chunks over the bulk
+/// pack pool; a chunk that gets no answer, or Google's own error, is not guessed at: the session
+/// is asked how much it has.
 extension DriveClient {
   /// How many times in a row a session may fail to answer before the upload is given up.
   static let maxSilentFailures = 5
@@ -12,6 +12,10 @@ extension DriveClient {
 
   // MARK: Multipart
 
+  /// Sends a small file in one multipart request. If a reply is lost (transport drop or 5xx),
+  /// Drive may still have stored the file; before resending, asks the folder whether a copy with
+  /// the same name and matching checksum already landed, so a lost reply never creates a second
+  /// copy (which for a restic lock would survive cleanup until the next listing).
   func uploadInOneRequest(_ data: Data, _ metadata: FileMetadata, over transport: DriveTransport)
     async throws -> DriveItem
   {
@@ -26,8 +30,72 @@ extension DriveClient {
     var request = try Self.uploadRequest(.post, query: ["uploadType": "multipart"])
     request.httpBody = body
     request.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-    return try Self.decode(DriveItem.self, from: try await transport.send(request))
+
+    var needsLookup = false
+    var transportRetries = 0
+    var googleRetries = 0
+    while true {
+      if needsLookup, let folder = metadata.parents?.first {
+        let lookup = try Self.request(
+          .get, "files",
+          query: [
+            "q":
+              "'\(Self.escaped(folder.rawValue))' in parents and name = '\(Self.escaped(metadata.name))' and trashed = false",
+            "pageSize": "10",
+            "fields": "files(\(DriveItem.fields))",
+          ])
+        let lookupReply: DriveTransport.Reply
+        do {
+          lookupReply = try await transport.sendForUpload(
+            lookup, passing: Self.serverErrors, transportRetry: .none, retriesTokenOffline: true)
+        } catch let drop as DriveTransport.TransportDrop {
+          guard DriveTransport.shouldRetry(drop.underlying, policy: .includingOffline),
+            transportRetries < DriveTransport.maxTransportRetries
+          else { throw DriveProblem.unreachable }
+          try await transport.pause(DriveTransport.backoff(retry: transportRetries))
+          transportRetries += 1
+          continue
+        }
+        if Self.serverErrors.contains(lookupReply.status) {
+          guard googleRetries < DriveTransport.maxRetries else { throw DriveProblem.unreachable }
+          try await transport.pause(DriveTransport.backoff(retry: googleRetries))
+          googleRetries += 1
+          continue
+        }
+        let page = try Self.decode(DrivePage.self, from: lookupReply)
+        if let stored = page.items.first(where: {
+          !$0.isFolder && Self.checksumMatches($0, holds: data)
+        }) {
+          return stored
+        }
+        needsLookup = false
+      }
+
+      let reply: DriveTransport.Reply
+      do {
+        reply = try await transport.sendForUpload(
+          request, passing: Self.serverErrors, transportRetry: .none, retriesTokenOffline: true)
+      } catch let drop as DriveTransport.TransportDrop {
+        guard DriveTransport.shouldRetry(drop.underlying, policy: .includingOffline),
+          transportRetries < DriveTransport.maxTransportRetries
+        else { throw DriveProblem.unreachable }
+        try await transport.pause(DriveTransport.backoff(retry: transportRetries))
+        transportRetries += 1
+        needsLookup = true
+        continue
+      }
+      if Self.serverErrors.contains(reply.status) {
+        guard googleRetries < DriveTransport.maxRetries else { throw DriveProblem.unreachable }
+        try await transport.pause(DriveTransport.backoff(retry: googleRetries))
+        googleRetries += 1
+        needsLookup = true
+        continue
+      }
+      return try Self.decode(DriveItem.self, from: reply)
+    }
   }
+
+  private static let serverErrors = Set(500...599)
 
   // MARK: Resumable
 
@@ -49,7 +117,8 @@ extension DriveClient {
     request.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
     request.setValue("application/octet-stream", forHTTPHeaderField: "X-Upload-Content-Type")
     request.setValue(String(size), forHTTPHeaderField: "X-Upload-Content-Length")
-    let reply = try await transport.send(request)
+    let reply = try await transport.sendForUpload(
+      request, transportRetry: .includingOffline, retriesTokenOffline: true)
     guard let location = reply.headers.value(forHTTPHeaderField: "Location").flatMap(URL.init)
     else {
       throw DriveProblem.rejected(
@@ -88,7 +157,10 @@ extension DriveClient {
           isAsking
           ? try await ask(session, size: data.count, over: transport)
           : try await sendChunk(of: data, from: offset, to: session, over: transport)
-      } catch DriveProblem.unreachable {
+      } catch let drop as DriveTransport.TransportDrop {
+        guard DriveTransport.shouldRetry(drop.underlying, policy: .includingOffline) else {
+          throw DriveProblem.unreachable
+        }
         try await failedSilently()
         continue
       }
@@ -134,8 +206,9 @@ extension DriveClient {
     request.httpBody = data[offset..<end]
     request.setValue(
       "bytes \(offset)-\(end - 1)/\(data.count)", forHTTPHeaderField: "Content-Range")
-    return try await transport.send(
-      request, passing: Self.chunkAnswers, followsRedirects: false)
+    return try await transport.sendForUpload(
+      request, passing: Self.chunkAnswers, followsRedirects: false, transportRetry: .none,
+      retriesTokenOffline: true)
   }
 
   /// What a chunk gets back that `transfer` decides on itself: "send more", "expired", and
@@ -150,7 +223,9 @@ extension DriveClient {
     var request = URLRequest(url: session)
     request.httpMethod = "PUT"
     request.setValue("bytes */\(size)", forHTTPHeaderField: "Content-Range")
-    return try await transport.send(request, passing: [308, 404], followsRedirects: false)
+    return try await transport.sendForUpload(
+      request, passing: [308, 404], followsRedirects: false, transportRetry: .none,
+      retriesTokenOffline: true)
   }
 
   /// A 308's `Range: bytes=0-42` means the first 43 bytes are safe; no header means none are.
