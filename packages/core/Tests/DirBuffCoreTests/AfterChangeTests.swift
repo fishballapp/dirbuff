@@ -262,6 +262,21 @@ private func step(
     #expect(timer.owed(at: noon).map(\.folderID) == [2])
   }
 
+  @Test func resumingAfterAnUpdateOwesOnlyTheNamedFollowedFoldersAtOnce() {
+    var timer = following(1, 2, 3, lastRun: 5 * minute)
+    timer.changed(3, at: noon)
+
+    // Folder 9 isn't followed (taken off while DirBuff was away): ignored, not followed now.
+    timer.owedNow([2, 9])
+
+    #expect(timer.owed(at: noon).map(\.folderID) == [2])
+    #expect(step(timer, at: noon) == .run(folderID: 2, dueAt: .distantPast))
+    #expect(!timer.follows(9))
+    // The others keep their own schedule: 1 its daily run, 3 the settle after its change.
+    #expect(timer.dueAt(1, now: noon) == noon.addingTimeInterval(day - 5 * minute))
+    #expect(timer.dueAt(3, now: noon) == noon.addingTimeInterval(55 * minute))
+  }
+
   @Test func aFolderTakenOffIsForgottenAndOneStillWornKeepsWhatItKnows() {
     var timer = following(1, 2)
     timer.changed(1, at: noon)

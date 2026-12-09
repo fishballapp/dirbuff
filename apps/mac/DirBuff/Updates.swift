@@ -21,8 +21,11 @@ import Sparkle
 /// so nothing unconfirmed can install, on relaunch or on quit. While Polar is asked, the refusal is
 /// silent; once an answer covers the build, a background check finds the update again and proceeds.
 ///
-/// Sparkle doesn't relaunch into an update while restic runs: it waits for the backup (or the
-/// upkeep) to end (`updater(_:shouldPostponeRelaunchForUpdate:untilInvokingBlock:)`).
+/// Install and Relaunch never waits on a long restic run: a backup, the upkeep or the weekly check
+/// is stopped, and the relaunch follows once restic has exited (a change of the backup's key, a
+/// few seconds, is waited for). The stopped backup resumes after the relaunch
+/// (`updater(_:shouldPostponeRelaunchForUpdate:untilInvokingBlock:)`). An update cycle that ends
+/// without relaunching lets Backup's schedule go on (`updater(_:didFinishUpdateCycleFor:error:)`).
 @MainActor
 final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
   /// The UserDefaults key of the Settings switch for dev builds.
@@ -30,8 +33,10 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
   @Published private(set) var canCheck = false
   private let licence: @MainActor () -> LicenceRecord
   private let checkLicence: @MainActor () async -> Void
-  /// Calls the block once no backup runs; false if none does now.
+  /// Stops what restic runs and calls the block once it has; false if nothing runs now.
   private let postponeRelaunch: @MainActor (@escaping @MainActor () -> Void) -> Bool
+  /// An update cycle ended without relaunching DirBuff: a relaunch ends DirBuff before its cycle.
+  private let updateDidEnd: @MainActor () -> Void
   private var controller: SPUStandardUpdaterController?
   /// Whether a licence check is under way for an update that waits on one.
   private var isConfirming = false
@@ -39,11 +44,13 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
   init(
     licence: @escaping @MainActor () -> LicenceRecord,
     checkLicence: @escaping @MainActor () async -> Void,
-    postponeRelaunch: @escaping @MainActor (@escaping @MainActor () -> Void) -> Bool
+    postponeRelaunch: @escaping @MainActor (@escaping @MainActor () -> Void) -> Bool,
+    updateDidEnd: @escaping @MainActor () -> Void
   ) {
     self.licence = licence
     self.checkLicence = checkLicence
     self.postponeRelaunch = postponeRelaunch
+    self.updateDidEnd = updateDidEnd
     super.init()
     let controller = SPUStandardUpdaterController(
       startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
@@ -91,13 +98,21 @@ final class Updates: NSObject, ObservableObject, SPUUpdaterDelegate {
     return newest(covered) ?? newest(later) ?? SUAppcastItem.empty()
   }
 
-  /// Holds the relaunch back while a backup runs, so the installer never replaces the app under
-  /// restic; the update installs the moment the backup ends.
+  /// Holds the relaunch back only while restic stops, so the installer never replaces the app
+  /// under restic and Sparkle's Ready to Install window, which can't be closed, waits seconds.
   func updater(
     _ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
     untilInvokingBlock installHandler: @escaping () -> Void
   ) -> Bool {
     postponeRelaunch { installHandler() }
+  }
+
+  /// A relaunch terminates DirBuff before the cycle ends, so a cycle heard ending didn't relaunch.
+  func updater(
+    _ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck,
+    error: (any Error)?
+  ) {
+    updateDidEnd()
   }
 
   /// Decides, before the download, whether an update may be downloaded at all. An ended licence

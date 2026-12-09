@@ -41,6 +41,11 @@ protocol AfterChangeWork: AnyObject {
   func maintain() async -> Bool
   /// The weekly check, due or not (`dirbuff://check-now`).
   func checkNow() async
+  /// Stops the backup running, or about to start, as though it never began; whether one was.
+  @discardableResult func cancelRunningBackup() -> Bool
+  /// Stops the upkeep or the weekly check running. Neither records that it ran, so each is owed
+  /// again.
+  func cancelRunningMaintenanceOrCheck()
 }
 
 /// Times Backup's runs (`BuffSchedule.afterChange`): an FSEvents stream per Backup folder marks it
@@ -69,16 +74,32 @@ final class AfterChangeDriver {
   private var isWorking = false
   /// How many callers have paused the driver: while any has, nothing new starts.
   private var pauseCount = 0
+  /// The folder whose backup runs now, from the moment the driver starts it.
+  private var backingUpFolder: Int64?
+  /// Sparkle relaunching DirBuff into an update, and the backups that resume after one.
+  private var updateRelaunch = UpdateRelaunch() {
+    didSet {
+      if updateRelaunch.resuming != oldValue.resuming { onResuming(updateRelaunch.resuming) }
+    }
+  }
   /// When `dirbuff://back-up-now` came before the folders were read (the request that launched
   /// DirBuff), and when `dirbuff://check-now` came and hasn't run yet. Each is honoured for a
   /// minute: a request that waits for hours would be a surprise.
   private var backUpNowAskedAt: Date?
   private var checkNowAskedAt: Date?
   private static let requestLifetime: TimeInterval = 60
+  /// If Sparkle hasn't terminated DirBuff this long after hand-off (for instance, an installer
+  /// error alert left unacknowledged while the user is away), Backup's schedule resumes.
+  private static let relaunchFallbackTimeout: TimeInterval = 120
+  private var relaunchFallbackTimer: Timer?
   private var sleepAssertion: SleepAssertion?
   private var idleCallbacks: [@MainActor () -> Void] = []
   private let onHoldChange: @MainActor (BackupHold?) -> Void
   private(set) var hold: BackupHold?
+  /// Told the folders resuming a backup an update stopped, whenever they change.
+  var onResuming: @MainActor (Set<Int64>) -> Void = { _ in }
+  /// Sparkle is relaunching DirBuff into an update: nothing new starts.
+  var isPausedForUpdate: Bool { updateRelaunch.isUnderWay }
 
   /// Nil if `schedule` isn't `.afterChange`.
   init?(
@@ -133,23 +154,18 @@ final class AfterChangeDriver {
   }
   private var isRunningRestic: Bool { resticJob != nil }
   /// True while the driver runs restic or is paused for another restic operation (like a key
-  /// change), so Sparkle waits to relaunch until neither is running.
+  /// change), so Sparkle waits to relaunch until neither is running. A pause for an update isn't
+  /// counted: it is what the relaunch waits on the others for.
   private var isBusy: Bool { isRunningRestic || pauseCount > 0 }
   /// Told when `resticJob` changes, for the backup page to say what it waits for.
   var onResticJob: @MainActor (BackupBusy?) -> Void = { _ in }
-
-  /// Calls `block` once nothing runs restic: now, if nothing does. Returns whether it waits.
-  func whenIdle(_ block: @escaping @MainActor () -> Void) -> Bool {
-    guard isBusy else { return false }
-    idleCallbacks.append(block)
-    return true
-  }
 
   private func flushIdleCallbacks() {
     guard !isBusy, !idleCallbacks.isEmpty else { return }
     let callbacks = idleCallbacks
     idleCallbacks = []
     for callback in callbacks { callback() }
+    if isPausedForUpdate { armRelaunchFallback() }
   }
 
   // MARK: - Following
@@ -185,7 +201,20 @@ final class AfterChangeDriver {
       }
     }
     seenUpTo = seenUpTo.filter { wanted[$0.key] != nil }
+    resumeAfterUpdate(following: Set(folders.map(\.folderID)))
     evaluate()
+  }
+
+  /// Reconciles backups stopped for an update against the folders followed now: unexpired
+  /// followed folders become owed at once without the settle, while unplugged or offline ones
+  /// stay persisted until their resumed run finishes or expires.
+  private func resumeAfterUpdate(following followed: Set<Int64>) {
+    guard !updateRelaunch.isUnderWay else { return }
+    let pending = memory.pausedForUpdate
+    guard !pending.isEmpty || !updateRelaunch.resuming.isEmpty else { return }
+    let result = updateRelaunch.relaunched(pending: pending, following: followed, now: now())
+    if result.kept != pending { memory.pausedForUpdate = result.kept }
+    if !result.owed.isEmpty { timer.owedNow(result.owed) }
   }
 
   /// A folder with no place to resume from is new here, or lost its journal: it counts as changed.
@@ -241,7 +270,7 @@ final class AfterChangeDriver {
   /// Mac's conditions like any run, and does nothing while a backup runs, with the licence shut,
   /// or with no folder followed (signed out).
   func backUpNow() {
-    guard work.isAllowed, !isRunningRestic else { return }
+    guard work.isAllowed, !isRunningRestic, !isPausedForUpdate else { return }
     guard timer.followsAny else {
       backUpNowAskedAt = now()
       return
@@ -253,7 +282,7 @@ final class AfterChangeDriver {
   /// `dirbuff://check-now`: the weekly check runs once nothing else does. A check or a backup
   /// already running makes it a no-op.
   func checkNow() {
-    guard work.isAllowed, !isRunningRestic else { return }
+    guard work.isAllowed, !isRunningRestic, !isPausedForUpdate else { return }
     checkNowAskedAt = now()
     evaluate()
   }
@@ -273,12 +302,68 @@ final class AfterChangeDriver {
     evaluate()
   }
 
+  // MARK: - Updates
+
+  /// Sparkle is about to relaunch into an update. Nothing new starts from now. A backup is
+  /// stopped and kept to resume after the relaunch, the upkeep or the weekly check is stopped
+  /// (unfinished upkeep stays due after the relaunch), and a change of the backup's key is waited
+  /// for. Calls `relaunch` once nothing runs; returns false, calling nothing, if nothing does now.
+  func prepareForUpdate(then relaunch: @escaping @MainActor () -> Void) -> Bool {
+    wakeTimer?.invalidate()
+    let running: UpdateRelaunch.Running = {
+      if let backingUpFolder { return .backup(folderID: backingUpFolder) }
+      return isRunningRestic ? .upkeepOrCheck : .nothing
+    }()
+    switch updateRelaunch.begin(running: running, isChangingKey: pauseCount > 0) {
+    case .relaunchNow:
+      armRelaunchFallback()
+      return false
+    case .relaunchWhenIdle(let stopping):
+      switch stopping {
+      case .backup(let folderID):
+        memory.pausedForUpdate[folderID] = now()
+        work.cancelRunningBackup()
+      case .upkeepOrCheck:
+        work.cancelRunningMaintenanceOrCheck()
+      case .nothing:
+        break
+      }
+      idleCallbacks.append(relaunch)
+      return true
+    }
+  }
+
+  /// Sparkle ended the update without relaunching (it failed, or was called off): the relaunch
+  /// waiting is dropped, the backup it stopped no longer waits for the next launch, and the
+  /// schedule goes on, starting that backup again at once.
+  func abortUpdateShutdown() {
+    relaunchFallbackTimer?.invalidate()
+    relaunchFallbackTimer = nil
+    guard isPausedForUpdate else { return }
+    idleCallbacks = []
+    for folderID in updateRelaunch.callOff() {
+      memory.pausedForUpdate.removeValue(forKey: folderID)
+    }
+    evaluate()
+  }
+
+  private func armRelaunchFallback() {
+    relaunchFallbackTimer?.invalidate()
+    let timer = Timer(
+      fire: now().addingTimeInterval(Self.relaunchFallbackTimeout), interval: 0, repeats: false
+    ) { _ in
+      Task { @MainActor in self.abortUpdateShutdown() }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    relaunchFallbackTimer = timer
+  }
+
   // MARK: - Doing
 
   /// Asks the timer what is owed and does it, or sleeps until something is.
   func evaluate() {
     wakeTimer?.invalidate()
-    guard !isWorking, pauseCount == 0 else { return }
+    guard !isWorking, pauseCount == 0, !isPausedForUpdate else { return }
     let now = now()
     if let holdsUntil, holdsUntil > now {
       arm(at: holdsUntil)
@@ -308,11 +393,18 @@ final class AfterChangeDriver {
       }
     case .run(let folderID, _):
       setHold(nil)
-      perform(running: .backup) { await self.backUp(folderID) }
+      backingUpFolder = folderID
+      perform(running: .backup) {
+        await self.backUp(folderID)
+        self.backingUpFolder = nil
+      }
     case .maintain:
       setHold(nil)
       perform(running: .upkeep) {
         let isDone = await self.work.maintain()
+        // Stopped for an update: leave the retry clock untouched so an aborted update doesn't
+        // push upkeep back by `spacing`.
+        guard isDone || !self.isPausedForUpdate else { return }
         self.timer.maintained(at: self.now(), succeeded: isDone)
         if isDone { self.memory.maintainedAt = self.now() }
       }
@@ -324,7 +416,11 @@ final class AfterChangeDriver {
     timer.began(folderID, at: startedAt)
     let id = FolderChangeStream.currentEventID()
     seenUpTo[folderID] = id
-    switch await work.backUp(folderID: folderID, startedAt: startedAt) {
+    let outcome = await work.backUp(folderID: folderID, startedAt: startedAt)
+    if updateRelaunch.backupEnded(folderID, isCancelled: outcome == .cancelled) {
+      memory.pausedForUpdate.removeValue(forKey: folderID)
+    }
+    switch outcome {
     case .saved:
       timer.ended(folderID, succeeded: true)
     case .failed:

@@ -164,7 +164,14 @@ public struct AfterChangeTimer: Sendable, Equatable {
   /// Every folder it follows is owed a run now, whatever it last did: `dirbuff://back-up-now`.
   /// The runs still wait for the Mac's conditions, and go oldest owed first, one at a time.
   public mutating func owedNow() {
-    for id in entries.keys {
+    owedNow(entries.keys)
+  }
+
+  /// The named folders are owed a run now, as the first runs after an update relaunched DirBuff
+  /// in the middle of their backups. A folder the timer doesn't follow is ignored; the others keep
+  /// their own schedule.
+  public mutating func owedNow(_ folderIDs: some Sequence<Int64>) {
+    for id in folderIDs where entries[id] != nil {
       entries[id] = Entry(
         lastRunAt: nil, runState: .idle, firstChangeAt: .distantPast, lastChangeAt: .distantPast)
     }

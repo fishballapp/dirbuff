@@ -39,6 +39,8 @@ public struct BuffRow: Sendable, Equatable, Identifiable {
   /// How far its own run has got, from 0 to 1, while it works. Temporary's is the folder's
   /// `progress`; Backup's is here, since the two can run in one folder at once.
   public var progress: Double? = nil
+  /// Backup's run picks up a backup an update stopped. Every surface reads it from here.
+  public var isResuming = false
 }
 
 public enum BuffState: Sendable, Equatable {
@@ -169,6 +171,7 @@ extension FolderState {
   ///   - progress: How far the clean-up running now has got.
   ///   - backingUp: The folders a backup is running in.
   ///   - backupProgress: How far the backup running now has got.
+  ///   - resumingBackup: The folders picking up a backup an update stopped.
   public static func all(
     _ reports: [FolderReport],
     licence: Licence,
@@ -176,6 +179,7 @@ extension FolderState {
     progress: RunProgress? = nil,
     backingUp: Set<Int64> = [],
     backupProgress: RunProgress? = nil,
+    resumingBackup: Set<Int64> = [],
     now: Date,
     calendar: Calendar = .current,
     binName: String = SystemBin.name,
@@ -188,7 +192,8 @@ extension FolderState {
           in: report, licence: licence,
           isWorking: ($0.buff == .backup ? backingUp : working).contains(id), now: now,
           calendar: calendar, binName: binName,
-          backupProgress: backupProgress.flatMap { $0.folderID == id ? $0 : nil })
+          backupProgress: backupProgress.flatMap { $0.folderID == id ? $0 : nil },
+          isResumingBackup: resumingBackup.contains(id))
       }
       let isMissing = report.problem == .missing
       return FolderState(
@@ -218,7 +223,8 @@ extension BuffReading {
     now: Date,
     calendar: Calendar,
     binName: String,
-    backupProgress: RunProgress? = nil
+    backupProgress: RunProgress? = nil,
+    isResumingBackup: Bool = false
   ) -> BuffRow {
     switch self {
     case .temporary(let wear, let reading):
@@ -228,7 +234,7 @@ extension BuffReading {
     case .backup(let wear, let reading):
       backupRow(
         wear, reading, in: report, licence: licence, isWorking: isWorking,
-        progress: backupProgress, now: now, calendar: calendar)
+        isResuming: isResumingBackup, progress: backupProgress, now: now, calendar: calendar)
     }
   }
 }

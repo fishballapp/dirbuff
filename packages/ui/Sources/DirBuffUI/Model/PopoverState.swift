@@ -35,6 +35,8 @@ public struct PopoverRun: Sendable, Equatable {
   public var fraction: Double
   /// A restore (Backup's, in the other direction) rather than a backup.
   public var isRestoring = false
+  /// A backup picking up one an update stopped: `current` says so for the whole run.
+  public var isResuming = false
 }
 
 /// A folder that needs the user: its name and path for the callout's pill, why, and the one fix.
@@ -239,19 +241,26 @@ private func restoreRun(_ restore: RestoreRun) -> PopoverRun {
     counts: restore.counts, fraction: restore.fraction, isRestoring: true)
 }
 
-/// The backup on show, the same way: its bytes are the measure, "1.2 of 3.4 GB".
+/// The backup on show, the same way: its bytes are the measure, "1.2 of 3.4 GB". A backup picking
+/// up one an update stopped says so in place of the file, since its count starts again from 0.
 private func currentBackup(_ backingUp: [FolderState], progress: RunProgress?) -> PopoverRun? {
   let reporting = progress.flatMap { progress in backingUp.first { $0.id == progress.folderID } }
   guard let folder = reporting ?? backingUp.first else { return nil }
   let report = reporting == nil ? nil : progress
+  let isResuming = isResumingBackup(folder)
   return PopoverRun(
     buff: .backup, folderID: folder.id, folderName: folder.name, path: folder.path,
-    current: report?.current,
+    current: isResuming ? "After the update · nothing is re-uploaded" : report?.current,
     counts: report.flatMap(backedUpOf),
     fraction: report.map {
       $0.bytesTotal == 0 ? 0 : min(1, Double($0.bytesDone) / Double($0.bytesTotal))
     }
-      ?? 0)
+      ?? 0,
+    isResuming: isResuming)
+}
+
+private func isResumingBackup(_ folder: FolderState) -> Bool {
+  folder.buffs.contains { $0.buff == .backup && $0.isResuming }
 }
 
 /// While the licence stops cleaning, the glyph is the needs-you one. A folder whose drive isn't
@@ -286,11 +295,13 @@ private func clearingHeadline(_ folders: [FolderState]) -> String {
   return "Clearing \(only.name)"
 }
 
+/// "Resuming backup of …" while every backup running picks up one an update stopped.
 private func backingUpHeadline(_ folders: [FolderState]) -> String {
+  let doing = folders.allSatisfy(isResumingBackup) ? "Resuming backup of" : "Backing up"
   guard let only = folders.first, folders.count == 1 else {
-    return "Backing up \(folders.count) folders"
+    return "\(doing) \(folders.count) folders"
   }
-  return "Backing up \(only.name)"
+  return "\(doing) \(only.name)"
 }
 
 private func pausedHeadline(_ count: Int) -> String {

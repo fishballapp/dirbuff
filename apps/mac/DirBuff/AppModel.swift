@@ -40,6 +40,11 @@ final class AppModel {
   /// listing or restore on the backup page waits behind.
   var resticJob: BackupBusy?
   var backupProgress: RunProgress?
+  /// The folders picking up a backup an update stopped, each until that backup ends.
+  var resumingBackup: Set<Int64> = []
+  /// The upkeep and the weekly check under way, which an update's relaunch stops.
+  @ObservationIgnored var maintenanceTask: Task<Void, any Error>?
+  @ObservationIgnored var checkTask: Task<Void, any Error>?
   /// Where the Mac's Google Drive stands, which every folder wearing Backup shares.
   var driveState: DriveState = .ready
   /// What Backup's surfaces read beyond the folders, kept by `refreshBackupSurfaces` in
@@ -163,7 +168,8 @@ final class AppModel {
   func folders(now: Date) -> [FolderState] {
     FolderState.all(
       reportsWithDrive, licence: licence(now: now), working: working, progress: runProgress,
-      backingUp: backingUp, backupProgress: backupProgress, now: now)
+      backingUp: backingUp, backupProgress: backupProgress, resumingBackup: resumingBackup,
+      now: now)
   }
 
   /// The folder at `url`, matched by canonical path: the store keeps `/private/var/…`
@@ -651,6 +657,7 @@ final class AppModel {
         })
     else { Self.quit(because: SchedulerFailure.backupIsNotAfterChange) }
     afterChange.onResticJob = { self.resticJob = $0 }
+    afterChange.onResuming = { self.resumingBackup = $0 }
     let scheduler = BuffScheduler(afterChange: afterChange) { schedule, date in
       await self.runDue(schedule, at: date)
     }

@@ -53,7 +53,9 @@ public struct MenuBarView: View {
   private func runSection(_ run: PopoverRun) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
-        Text(run.isRestoring ? "Restoring" : (run.buff == .backup ? "Backing up" : "Clearing"))
+        Text(runLead(run))
+          .lineLimit(1)
+          .layoutPriority(1)
         FolderPill(run.folderName, path: run.path)
       }
       .font(.headline)
@@ -83,8 +85,22 @@ public struct MenuBarView: View {
       }
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(state.headline)
-    .accessibilityValue(run.counts ?? "")
+    .accessibilityLabel("\(runLead(run)) \(run.folderName)")
+    .accessibilityValue(runAccessibilityValue(run))
+  }
+
+  /// What the run's headline says before the folder's pill.
+  private func runLead(_ run: PopoverRun) -> String {
+    if run.isRestoring { return "Restoring" }
+    if run.isResuming { return "Resuming backup of" }
+    return run.buff == .backup ? "Backing up" : "Clearing"
+  }
+
+  /// Spoken progress, carrying the resume reassurance directly in the value so VoiceOver reads it
+  /// even when accessibility hints are off.
+  private func runAccessibilityValue(_ run: PopoverRun) -> String {
+    let reassurance = run.isResuming ? "After the update, nothing is re-uploaded" : nil
+    return [run.counts, reassurance].compactMap(\.self).joined(separator: ", ")
   }
 
   /// Spans the popover's full width, edge to edge. Its headline names the folder in a pill, so the

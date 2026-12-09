@@ -18,7 +18,7 @@ extension CardWords {
         leftOut: backupLeftOut(folder: folderPath, home: home, binName: binName),
         userLeftOut: (status?.leftOut ?? []).map(LeftOutItem.init),
         recent: backupAttempts.prefix(BackupCardDetail.recentCount).map {
-          BackupRunLine($0, now: now, calendar: calendar)
+          BackupRunLine($0, now: now, calendar: calendar, isResuming: row.isResuming)
         },
         canSignIn: drive == .notSignedIn && row.state.isWaiting,
         hasDetails: drive == .partMissing || status?.lastError != nil,
@@ -26,20 +26,20 @@ extension CardWords {
     switch row.state {
     case .atRest:
       card.detail = FolderSentence(atRestDetail(status))
+    case .working where row.isResuming:
+      card.headline = FolderSentence("Resuming backup")
+      // Stays for the whole run: the restart at 0 is what needs explaining, not the file.
+      card.detail = FolderSentence(
+        "Picking up where it left off after the update. Progress starts from 0 while DirBuff checks your files. Nothing already uploaded is sent again."
+      )
+      card.gauge = progress.flatMap(backupGauge)
     case .working:
       card.headline = FolderSentence("Backing up now")
       card.detail = FolderSentence(
         "Changes are saved to your Google Drive, each file once.")
       if let progress {
         card.detail = progress.current.map { FolderSentence("Backing up \($0).") } ?? card.detail
-        card.gauge = backedUpOf(progress).flatMap { figure in
-          progress.bytesTotal > 0
-            ? Gauge(
-              kind: .progress,
-              fraction: min(1, Double(progress.bytesDone) / Double(progress.bytesTotal)),
-              figure: figure)
-            : nil
-        }
+        card.gauge = backupGauge(progress)
       }
     case .paused(.licence(let action)):
       card.detail = FolderSentence(PauseReason.licence(action).explanation)
@@ -133,5 +133,17 @@ extension CardWords {
       }
       ?? ""
     return FolderSentence(lead + error + " DirBuff tries again every hour.")
+  }
+}
+
+/// A running backup's bar and its "1.2 of 3.4 GB", once restic has counted what there is.
+private func backupGauge(_ progress: RunProgress) -> Gauge? {
+  backedUpOf(progress).flatMap { figure in
+    progress.bytesTotal > 0
+      ? Gauge(
+        kind: .progress,
+        fraction: min(1, Double(progress.bytesDone) / Double(progress.bytesTotal)),
+        figure: figure)
+      : nil
   }
 }

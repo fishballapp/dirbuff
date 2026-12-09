@@ -75,6 +75,21 @@ extension Samples {
       bytesTotal: 3_400_000_000, current: "IMG_2041.heic")
   }
 
+  /// A backup an update stopped, counting again from 0 after the relaunch.
+  static func resumingProgress(folder: Int64) -> RunProgress {
+    RunProgress(
+      folderID: folder, itemsDone: 9_310, itemsTotal: 31_020, bytesDone: 12_000_000_000,
+      bytesTotal: 40_000_000_000, current: "IMG_2041.heic")
+  }
+
+  /// The resumed run, open, above the latest backups.
+  static var resumingAttempts: [BackupAttempt] {
+    let running = BackupAttempt(
+      startedAt: pageMoment.addingTimeInterval(-3 * 60), endedAt: nil, snapshotID: nil,
+      filesNew: 0, filesChanged: 0, bytesAdded: 0, skippedCount: 0, error: nil)
+    return [running] + backupAttempts.prefix(3)
+  }
+
   static let unreadableFiles = [
     SkippedFile(path: "Taxes/2025.numbers", reason: "Another app has it open"),
     SkippedFile(path: "Taxes/receipts.zip", reason: "DirBuff may not read it"),
@@ -154,22 +169,25 @@ extension Samples {
   /// The main window's state with Backup's progress.
   static func backupShelf(
     _ reports: [FolderReport], licence: Licence = .licensed, backingUp: Set<Int64> = [],
-    progress: RunProgress? = nil
+    resumingBackup: Set<Int64> = [], progress: RunProgress? = nil
   ) -> MainState {
     MainState(
       reports: reports, licence: licence, backingUp: backingUp, backupProgress: progress,
-      now: pageMoment, calendar: pageCalendar, binName: binName, home: pageHome,
+      resumingBackup: resumingBackup, now: pageMoment, calendar: pageCalendar, binName: binName,
+      home: pageHome,
       startupVolumeName: "Macintosh HD")
   }
 
   /// The popover as the app builds it at `pageMoment`.
   static func backupPopover(
-    _ reports: [FolderReport], backingUp: Set<Int64> = [], progress: RunProgress? = nil
+    _ reports: [FolderReport], backingUp: Set<Int64> = [], resumingBackup: Set<Int64> = [],
+    progress: RunProgress? = nil
   ) -> PopoverState {
     PopoverState(
       folders: FolderState.all(
         reports, licence: .licensed, backingUp: backingUp, backupProgress: progress,
-        now: pageMoment, calendar: pageCalendar, binName: binName, home: pageHome),
+        resumingBackup: resumingBackup, now: pageMoment, calendar: pageCalendar, binName: binName,
+        home: pageHome),
       scheduleLines: scheduleLines(reports, now: pageMoment, calendar: pageCalendar),
       backupProgress: progress, licence: .licensed, now: pageMoment, calendar: pageCalendar)
   }

@@ -16,7 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     self.appModel = appModel
     updates = Updates(
       licence: { appModel.licenceRecord }, checkLicence: { await appModel.checkLicenceNow() },
-      postponeRelaunch: { appModel.afterBackupRuns($0) })
+      postponeRelaunch: { appModel.prepareForUpdate(then: $0) },
+      updateDidEnd: { appModel.abortUpdateShutdown() })
     super.init()
   }
 

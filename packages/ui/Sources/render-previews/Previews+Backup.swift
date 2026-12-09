@@ -12,14 +12,17 @@ func backupPreviews() -> [Preview] {
   let short = CGSize(width: 1240, height: 540)
   let medium = CGSize(width: 1240, height: 700)
   let working = Samples.backupProgress(folder: 3)
+  let resuming = Samples.resumingProgress(folder: 3)
 
   /// The window on `reports`, with a folder's page open if `page` is given.
   func window(
     _ reports: [FolderReport], page: Int64? = nil, licence: Licence = .licensed,
-    backingUp: Set<Int64> = [], progress: RunProgress? = nil
+    backingUp: Set<Int64> = [], resumingBackup: Set<Int64> = [], progress: RunProgress? = nil,
+    attempts: [BackupAttempt] = []
   ) -> AnyView {
     let shelf = Samples.backupShelf(
-      reports, licence: licence, backingUp: backingUp, progress: progress)
+      reports, licence: licence, backingUp: backingUp, resumingBackup: resumingBackup,
+      progress: progress)
     return AnyView(
       MainView(
         state: shelf,
@@ -28,16 +31,22 @@ func backupPreviews() -> [Preview] {
           guard
             let state = FolderPageState(
               folderID: id, reports: reports, shelf: shelf, backupProgress: progress,
-              now: Samples.pageMoment, calendar: Samples.pageCalendar, binName: Samples.binName,
+              backupAttempts: attempts, now: Samples.pageMoment, calendar: Samples.pageCalendar,
+              binName: Samples.binName,
               home: Samples.pageHome)
           else { return AnyView(EmptyView()) }
           return AnyView(FolderPage(state: state, binName: Samples.binName))
         }))
   }
   /// One Backup folder's page alone.
-  func page(_ report: FolderReport, backingUp: Set<Int64> = [], progress: RunProgress? = nil)
-    -> AnyView
-  { window([report], page: report.folder.id, backingUp: backingUp, progress: progress) }
+  func page(
+    _ report: FolderReport, backingUp: Set<Int64> = [], resumingBackup: Set<Int64> = [],
+    progress: RunProgress? = nil, attempts: [BackupAttempt] = []
+  ) -> AnyView {
+    window(
+      [report], page: report.folder.id, backingUp: backingUp, resumingBackup: resumingBackup,
+      progress: progress, attempts: attempts)
+  }
 
   let own = Samples.backupOwnStates
   let drive = Samples.backupDriveStates
@@ -46,6 +55,10 @@ func backupPreviews() -> [Preview] {
 
   return [
     ("backup-shelf", window(own, backingUp: [3], progress: working), full),
+    (
+      "backup-shelf-resuming",
+      window(own, backingUp: [3], resumingBackup: [3], progress: resuming), full
+    ),
     ("backup-shelf-account", window(drive), full),
     ("backup-shelf-waiting", window(Samples.backupWaitingStates), full),
     ("backup-shelf-folder", window(Samples.backupFolderStates), full),
@@ -56,6 +69,12 @@ func backupPreviews() -> [Preview] {
 
     ("backup-page-rest", window([documents], page: 1), medium),
     ("backup-page-working", page(desktop, backingUp: [3], progress: working), short),
+    (
+      "backup-page-resuming",
+      page(
+        desktop, backingUp: [3], resumingBackup: [3], progress: resuming,
+        attempts: Samples.resumingAttempts), medium
+    ),
     ("backup-page-files", page(own[3]), short),
     ("backup-page-failing", page(own[4]), short),
     ("backup-page-signed-out", page(drive[0]), short),
@@ -74,6 +93,21 @@ func backupPreviews() -> [Preview] {
       AnyView(
         MenuBarView(
           state: Samples.backupPopover([desktop], backingUp: [3], progress: working))), nil
+    ),
+    (
+      "backup-popover-resuming",
+      AnyView(
+        MenuBarView(
+          state: Samples.backupPopover(
+            [desktop], backingUp: [3], resumingBackup: [3], progress: resuming))), nil
+    ),
+    (
+      "backup-popover-resuming-long-name",
+      AnyView(
+        MenuBarView(
+          state: Samples.backupPopover(
+            [Samples.backupReport(id: 3, "Client Projects Archive 2019 to 2026 (Final Masters)")],
+            backingUp: [3], resumingBackup: [3], progress: resuming))), nil
     ),
     (
       "backup-popover-signed-out",

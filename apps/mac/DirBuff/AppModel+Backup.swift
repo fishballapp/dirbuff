@@ -91,10 +91,10 @@ extension AppModel: AfterChangeWork {
         if self.backingUp.contains(progress.folderID) { self.backupProgress = progress }
       }
     }
-    // A change of the backup's key may have begun while the status was written, too late to
-    // find this run to stop: it doesn't start.
+    // A change of the backup's key or an update's relaunch may have begun while the status was
+    // written, too late to find this run to stop: it doesn't start.
     let outcome =
-      isBackupPausedForPasswordChange
+      isBackupPausedForPasswordChange || isBackupPausedForUpdate
       ? .cancelled : await runBackup(folderID: folderID, context: context)
     report.finish()
     await statusTask.value
@@ -176,38 +176,62 @@ extension AppModel: AfterChangeWork {
   }
 
   /// The day's upkeep, then the weekly check when it's due. A check that couldn't run is tried
-  /// at the next upkeep; what one found is kept for the states to show.
+  /// at the next upkeep; what one found is kept for the states to show. Stopped for an update, it
+  /// hasn't run, so it runs after the relaunch.
   func maintain() async -> Bool {
-    guard await isSignedIn(), !isAccountHeld else { return false }
+    guard await isSignedIn(), !isAccountHeld, !isBackupPausedForUpdate else { return false }
+    let backup = backup
+    let upkeep = Task.detached { try await backup.maintain() }
+    maintenanceTask = upkeep
+    defer { maintenanceTask = nil }
     do {
-      try await backup.maintain()
+      try await upkeep.value
+    } catch _ where upkeep.isCancelled {
+      return false
     } catch {
       logger.error("Backup's upkeep failed: \(String(describing: error), privacy: .public)")
       await backupAccountDidChange()
       return false
     }
-    await check(onlyIfDue: true)
-    return true
+    return await check(onlyIfDue: true)
   }
 
   /// `dirbuff://check-now`: the weekly check, due or not.
   func checkNow() async {
     guard await isSignedIn(), !isAccountHeld else { return }
-    await check(onlyIfDue: false)
+    _ = await check(onlyIfDue: false)
   }
 
-  private func check(onlyIfDue: Bool) async {
+  /// Stopped for an update, the check records nothing and returns false so `maintain()` stays due
+  /// after the relaunch.
+  private func check(onlyIfDue: Bool) async -> Bool {
+    guard !isBackupPausedForUpdate else { return false }
     let backup = backup
+    let weeklyCheck = Task.detached {
+      if try !onlyIfDue || backup.isCheckDue() { try await backup.check() }
+    }
+    checkTask = weeklyCheck
+    defer { checkTask = nil }
     do {
-      try await Task.detached {
-        if try !onlyIfDue || backup.isCheckDue() { try await backup.check() }
-      }.value
+      try await weeklyCheck.value
+    } catch _ where weeklyCheck.isCancelled {
+      return false
     } catch {
       logger.error("Backup's check failed: \(backupErrorLogSummary(error), privacy: .public)")
     }
     await refresh()
     await backupDidChange()
+    return true
   }
+
+  /// Stops the upkeep or the weekly check under way, for an update's relaunch.
+  func cancelRunningMaintenanceOrCheck() {
+    maintenanceTask?.cancel()
+    checkTask?.cancel()
+  }
+
+  /// Sparkle is relaunching DirBuff into an update, so no backup starts.
+  var isBackupPausedForUpdate: Bool { scheduler?.afterChange.isPausedForUpdate ?? false }
 
   /// A programme outside DirBuff asked (`dirbuff://back-up-now`, `dirbuff://check-now`). Both do
   /// nothing while Backup is signed out or already running.
@@ -305,8 +329,15 @@ extension AppModel: AfterChangeWork {
     await leaveOut([file.leaveOut], folderID: folderID)
   }
 
-  /// Sparkle's relaunch for an update waits for `block` while restic runs; false if none does.
-  func afterBackupRuns(_ block: @escaping @MainActor () -> Void) -> Bool {
-    scheduler?.afterChange.whenIdle(block) ?? false
+  /// Sparkle's relaunch for an update: what restic runs is stopped (a backup resumes after the
+  /// relaunch) or, for a change of the key, waited for, then `relaunch` is called; false if nothing
+  /// runs.
+  func prepareForUpdate(then relaunch: @escaping @MainActor () -> Void) -> Bool {
+    scheduler?.afterChange.prepareForUpdate(then: relaunch) ?? false
+  }
+
+  /// Sparkle ended the update without relaunching: Backup's schedule goes on.
+  func abortUpdateShutdown() {
+    scheduler?.afterChange.abortUpdateShutdown()
   }
 }

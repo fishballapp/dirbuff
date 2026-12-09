@@ -73,7 +73,8 @@ public struct BackupRunLine: Sendable, Equatable, Identifiable {
   /// "12 new, 3 changed · 210 MB", "No changes", "Failed: the network is unreachable".
   public var summary: String
 
-  init(_ attempt: BackupAttempt, now: Date, calendar: Calendar) {
+  /// - Parameter isResuming: The folder's backup running now picks up one an update stopped.
+  init(_ attempt: BackupAttempt, now: Date, calendar: Calendar, isResuming: Bool = false) {
     startedAt = attempt.startedAt
     outcome = attempt.outcome
     let time = moment(attempt.startedAt, now: now, calendar: calendar)
@@ -81,7 +82,7 @@ public struct BackupRunLine: Sendable, Equatable, Identifiable {
       daysAhead(attempt.startedAt, now: now, calendar: calendar) == 0 ? "Today \(time)" : time
     summary =
       switch attempt.outcome {
-      case .running: "Backing up now"
+      case .running: isResuming ? "Resuming after update" : "Backing up now"
       case .failed: "Failed: \(firstLine(attempt.error ?? "") ?? "no reason given")"
       case .saved: savedSummary(attempt)
       }

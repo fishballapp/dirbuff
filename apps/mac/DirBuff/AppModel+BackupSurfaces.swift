@@ -358,7 +358,7 @@ extension AppModel {
         _ onStarted: @escaping @Sendable () async -> Void
       ) async throws -> Void
   ) async -> PasswordChangeResult {
-    guard passwordChangeTask == nil else { return .cancelled }
+    guard passwordChangeTask == nil, !isBackupPausedForUpdate else { return .cancelled }
     isBackupPausedForPasswordChange = true
     scheduler?.afterChange.pause()
     defer {

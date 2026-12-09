@@ -14,6 +14,7 @@ extension AppModel {
       progress: runProgress,
       backingUp: backingUp,
       backupProgress: backupProgress,
+      resumingBackup: resumingBackup,
       now: now,
       protectedPaths: Set(System.protectedFolderPaths())
     )

@@ -12,6 +12,7 @@ func backupRow(
   in report: FolderReport,
   licence: Licence,
   isWorking: Bool,
+  isResuming: Bool = false,
   progress: RunProgress?,
   now: Date,
   calendar: Calendar
@@ -74,11 +75,12 @@ func backupRow(
   }
 
   if isWorking {
-    var working = row(
-      .working, progress.flatMap(backedUpOf).map { "Backing up · \($0)" } ?? "Backing up")
+    let doing = isResuming ? "Resuming" : "Backing up"
+    var working = row(.working, progress.flatMap(backedUpOf).map { "\(doing) · \($0)" } ?? doing)
     working.progress = progress.flatMap {
       $0.bytesTotal > 0 ? min(1, Double($0.bytesDone) / Double($0.bytesTotal)) : nil
     }
+    working.isResuming = isResuming
     return working
   }
   guard let status else { return row(.atRest, "Not backed up yet") }
