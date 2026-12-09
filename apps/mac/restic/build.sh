@@ -3,7 +3,7 @@
 # x86_64) `restic` and its `LICENSE`, in apps/mac/.restic/. The app's build phase puts them in the
 # bundle, and the runner's tests run against this binary.
 #
-# Needs Go 1.25 or newer (the toolchain go.mod asks for is fetched if the local one is older).
+# Needs Go 1.26.10 or newer (the toolchain go.mod asks for is fetched if the local one is older).
 # Does nothing when this pin is already built, so CI caches apps/mac/.restic.
 set -euo pipefail
 

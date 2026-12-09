@@ -7,7 +7,9 @@ runs:
   steps:
     - uses: actions/setup-go@v7
       with:
-        go-version: '1.25'
+        go-version: '1.26'
+        # The newest patch: restic needs 1.26.10 or newer, and the runner's cached one may be older.
+        check-latest: true
         # The module cache is the build's own: the cache below holds the result.
         cache: false
     - uses: actions/cache@v6
