@@ -62,10 +62,12 @@ Swift 6, SwiftUI, macOS 14 or later, [Sparkle](https://sparkle-project.org) for 
 
 ## Building
 
-Needs macOS 14 or later, Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
-(`brew install xcodegen`).
+Needs macOS 14 or later, Xcode 26, [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+(`brew install xcodegen`) and Go 1.26.10 or later (`brew install go`, to build the pinned restic).
 
 ```sh
+./apps/mac/restic/build.sh
+
 swift test --package-path packages/core
 swift test --package-path packages/kit
 swift test --package-path packages/ui
