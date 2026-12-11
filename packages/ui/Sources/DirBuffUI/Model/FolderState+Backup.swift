@@ -98,5 +98,9 @@ func backupRow(
         ?? "Never backed up")
   }
   guard let last = status.lastSuccessAt else { return row(.atRest, "Not backed up yet") }
-  return row(.atRest, "Backed up \(timeSince(last, now: now)) ago")
+  let backedUp = "Backed up \(timeSince(last, now: now)) ago"
+  return row(
+    .atRest,
+    status.cloudOnlyCount > 0
+      ? "\(backedUp) · \(filesOnlyInICloud(status.cloudOnlyCount))" : backedUp)
 }

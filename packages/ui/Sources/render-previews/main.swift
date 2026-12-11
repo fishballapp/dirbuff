@@ -226,8 +226,7 @@ func main() {
       // Each surface's states are in its own file.
     ] + menuBarPreviews() + mainWindowPreviews() + finderPreviews() + folderPagePreviews()
     + filesPreviews() + historyPreviews() + welcomePreviews()
-    + settingsPreviews() + backupPreviews() + backupLivePreviews() + leftOutPreviews()
-    + restorePreviews()
+    + settingsPreviews() + backupPreviews() + backupLivePreviews() + restorePreviews()
 
   // A second argument keeps only the states whose names start with it: `restore-`.
   let prefix = arguments.dropFirst().first

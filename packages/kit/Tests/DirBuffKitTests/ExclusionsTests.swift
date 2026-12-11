@@ -36,17 +36,15 @@ import Testing
     let exclusions = Exclusions.scan(
       root, leftOut: [.path("left/out"), .name("extra")], home: root, own: ["/elsewhere"])
 
-    #expect(exclusions.found.onlyInICloud.isEmpty)
+    #expect(exclusions.cloudOnlyCount == 0)
     #expect(
       exclusions.patterns
-        == (BackupDefaults.leftOutNames + BackupDefaults.volumeMetadataNames).appending("extra")
-        .sorted().map { Exclusions.escaped(root) + "/**/" + $0 }
+        == BackupDefaults.leftOutNames.appending("extra").sorted().map {
+          Exclusions.escaped(root) + "/**/" + $0
+        }
         + [
-          root + "/.Trash", root + "/.cache", root + "/Library",
-          root + "/Movies/TV/TV Library.tvlibrary",
-          root + "/Music/Music/Music Library.musiclibrary",
-          root + "/Pictures/Photos Library.photoslibrary", root + "/left/out",
-          root + "/skipped-folder", root + "/skipped.db",
+          root + "/.Trash", root + "/Library", root + "/Pictures/Photos Library.photoslibrary",
+          root + "/left/out", root + "/skipped-folder", root + "/skipped.db",
         ].map(Exclusions.escaped))
   }
 
@@ -62,22 +60,17 @@ import Testing
     #expect(Exclusions.namePatterns("target", below: "/data/bad\nroot").isEmpty)
   }
 
-  @Test func homesLibraryBinCacheAndMediaLibrariesAreLeftOutOnlyFromAFolderHoldingThem() {
+  @Test func homesLibraryBinAndPhotosLibraryAreLeftOutOnlyFromAFolderHoldingThem() {
     let home = "/data/me"
     func excluded(_ folder: String) -> [String] {
       Exclusions.excludedPaths(folder: folder, leftOut: [], home: home, own: [])
     }
     #expect(
       excluded(home) == [
-        "/data/me/Library", "/data/me/.Trash", "/data/me/.cache",
-        "/data/me/Pictures/Photos Library.photoslibrary",
-        "/data/me/Music/Music/Music Library.musiclibrary",
-        "/data/me/Movies/TV/TV Library.tvlibrary",
+        "/data/me/Library", "/data/me/.Trash", "/data/me/Pictures/Photos Library.photoslibrary",
       ])
     #expect(excluded("/") == excluded(home))
     #expect(excluded("/data/me/Pictures") == ["/data/me/Pictures/Photos Library.photoslibrary"])
-    #expect(excluded("/data/me/Music") == ["/data/me/Music/Music/Music Library.musiclibrary"])
-    #expect(excluded("/data/me/Movies") == ["/data/me/Movies/TV/TV Library.tvlibrary"])
     #expect(excluded("/data/me/Pictures2").isEmpty)
     #expect(excluded("/data/me/Pictures/Photos Library.photoslibrary").isEmpty)
     #expect(excluded("/data/me/Library").isEmpty)

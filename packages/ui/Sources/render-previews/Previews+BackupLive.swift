@@ -334,8 +334,7 @@ extension Samples {
     [
       backupReport(id: 1, "Documents"),
       backupReport(id: 2, "sample", path: home),
-      backupReport(
-        id: 3, "Pictures", status: backupStatus(lastSuccess: 5 * 60, walk: picturesWalk)),
+      backupReport(id: 3, "Pictures", status: backupStatus(lastSuccess: 5 * 60, cloudOnly: 120)),
       backupReport(
         id: 4, "Downloads",
         status: BackupStatus(

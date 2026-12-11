@@ -22,9 +22,6 @@ enum BackupOutcome: Sendable, Equatable {
   case failed
   /// Stopped before it finished, as when what the folder leaves out changed while it ran.
   case cancelled
-  /// Google's daily upload limit stopped it; nothing was recorded against the folder, and the
-  /// runs wait until `AfterChangeWork.uploadsPausedUntil`.
-  case uploadsPaused
 }
 
 /// What the `.afterChange` driver does to the Mac and the account. `AppModel` supplies it.
@@ -35,9 +32,6 @@ protocol AfterChangeWork: AnyObject {
   /// The Google account can't be used until the user fixes something (signed out, Drive full, the
   /// backup gone or in the Bin): no run or upkeep starts, and the hourly check goes on.
   var isAccountHeld: Bool { get }
-  /// Until when Google takes no more uploads from the account (its daily limit); nil when it
-  /// does now. Owed runs wait until then, and run then.
-  func uploadsPausedUntil(now: Date) -> Date?
   /// The folders that wear Backup and aren't paused, found now; an unplugged one is left out.
   func followedFolders() async -> [FollowedFolder]
   /// Backs the folder up; how it ended. `startedAt` is when the run begins.
@@ -388,10 +382,7 @@ final class AfterChangeDriver {
         return
       }
     }
-    switch timer.next(
-      now: now, conditions: conditions, isAccountHeld: work.isAccountHeld,
-      uploadsPausedUntil: work.uploadsPausedUntil(now: now))
-    {
+    switch timer.next(now: now, conditions: conditions, isAccountHeld: work.isAccountHeld) {
     case .wait(let until, let heldBy):
       setHold(heldBy)
       if let until { arm(at: until) }
@@ -438,10 +429,6 @@ final class AfterChangeDriver {
     case .cancelled:
       // Owed again at once; `perform` evaluates as it ends, so the next run starts straight away.
       timer.cancelled(folderID)
-      return
-    case .uploadsPaused:
-      // `evaluate` holds it until Google takes uploads again, or as a failed run with no pause.
-      timer.metUploadLimit(folderID, isPauseKept: work.uploadsPausedUntil(now: now()) != nil)
       return
     }
     // The place is kept only when the backup is: after a failure or a cancel, a relaunch finds

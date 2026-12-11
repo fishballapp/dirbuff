@@ -32,9 +32,7 @@ public struct LeaveOutNameSheetState: Sendable, Equatable, Identifiable {
     do {
       let validated = try LeaveOut.name(name).validated()
       if existing.contains(validated) { return "Already left out." }
-      if case .name(let text) = validated,
-        (BackupDefaults.leftOutNames + BackupDefaults.volumeMetadataNames).contains(text)
-      {
+      if case .name(let text) = validated, BackupDefaults.leftOutNames.contains(text) {
         return "Already left out by default."
       }
       return nil

@@ -191,11 +191,10 @@ extension Store {
           ON CONFLICT (folderID) DO UPDATE SET tag = excluded.tag, pausedByLicence = 0,
             lastRunAt = excluded.lastRunAt, lastSuccessAt = NULL, lastSnapshotID = NULL,
             lastError = NULL, failingSince = NULL, failedRunsInARow = 0, lastForgetAt = NULL,
-            versionsTrackedSince = excluded.versionsTrackedSince
+            cloudOnlyCount = 0, versionsTrackedSince = excluded.versionsTrackedSince
           """,
         arguments: [folderID, tag, settings.history.rawValue, now, now])
       try db.execute(sql: "DELETE FROM backupSkipped WHERE folderID = ?", arguments: [folderID])
-      try forgetBackupWalk(folderID: folderID, in: db)
       try db.execute(sql: "DELETE FROM backupVersion WHERE folderID = ?", arguments: [folderID])
       try db.execute(sql: "DELETE FROM backupSnapshot WHERE folderID = ?", arguments: [folderID])
       // The series it continues was backed up by another Mac: its snapshots are listed next.
@@ -266,6 +265,7 @@ extension Store {
         failingSince: row["failingSince"],
         failedRunsInARow: row["failedRunsInARow"],
         lastForgetAt: row["lastForgetAt"],
+        cloudOnlyCount: row["cloudOnlyCount"],
         skippedCount: try Int.fetchOne(
           db, sql: "SELECT count(*) FROM backupSkipped WHERE folderID = ?",
           arguments: [folderID]) ?? 0)
@@ -287,13 +287,13 @@ extension Store {
       try db.execute(
         sql: """
           UPDATE backup SET lastRunAt = ?, lastSuccessAt = ?, lastSnapshotID = ?, lastError = NULL,
-            failingSince = NULL, failedRunsInARow = 0,
+            failingSince = NULL, failedRunsInARow = 0, cloudOnlyCount = ?,
             versionsTrackedSince = CASE WHEN ? OR versionsTrackedSince IS NULL THEN ?
               ELSE versionsTrackedSince END
           WHERE folderID = ? AND tag = ?
           """,
         arguments: [
-          startedAt ?? date, saved.savedAt, saved.snapshotID,
+          startedAt ?? date, saved.savedAt, saved.snapshotID, saved.cloudOnlyCount,
           saved.versions == nil, saved.savedAt, folderID, record.tag,
         ])
       // Its series is gone: what it saved belongs to no folder that wears Backup now.
@@ -310,7 +310,6 @@ extension Store {
       }
       try recordBackupSnapshot(
         folderID: folderID, snapshotID: saved.snapshotID, savedAt: saved.savedAt, in: db)
-      try Self.recordBackupWalk(saved.walk, folderID: folderID, in: db)
       for version in saved.versions ?? [] {
         try db.execute(
           sql: """
@@ -635,11 +634,10 @@ extension Store {
         sql: """
           UPDATE backup SET lastRunAt = ?, lastSuccessAt = NULL, lastSnapshotID = NULL,
             lastError = NULL, failingSince = NULL, failedRunsInARow = 0, lastForgetAt = NULL,
-            versionsTrackedSince = ?
+            cloudOnlyCount = 0, versionsTrackedSince = ?
           """,
         arguments: [now, now])
       try db.execute(sql: "DELETE FROM backupSkipped")
-      try Self.forgetBackupWalk(in: db)
       try db.execute(sql: "DELETE FROM backupVersion")
       try db.execute(sql: "DELETE FROM backupSnapshot")
       try db.execute(sql: "DELETE FROM backupDeletion")
@@ -797,6 +795,7 @@ struct BackupRecord: Sendable, Equatable {
   var failingSince: Date?
   var failedRunsInARow: Int
   var lastForgetAt: Date?
+  var cloudOnlyCount: Int
   var skippedCount: Int
 
   var resticTag: String { Self.resticTag(tag) }
@@ -836,11 +835,10 @@ struct SavedBackup: Sendable {
   var filesChanged: Int
   var bytesAdded: Int64
   var skipped: [SkippedFile]
-  /// What the walk before it left out besides the rules that name it.
-  var walk: BackupWalk
   /// What changed since the folder's last snapshot; nil when that isn't known (the first of a
   /// series on this Mac, or a diff that failed), so versions are followed from this one on.
   var versions: [SavedVersion]?
+  var cloudOnlyCount: Int
 }
 
 struct SavedVersion: Sendable, Equatable {

@@ -59,8 +59,7 @@ public struct UnreadFilesPage: View {
           "Each file says why the last backup couldn't read it. Leave out the ones you don't need; the rest are tried again at the next backup."
         )
         .foregroundStyle(Palette.inkSecondary)
-        // Not `fixedSize`: measured at a narrow width as the page is pushed, a sentence that may
-        // not shrink grew the window's content far past the window, drawing it blank.
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: 620, alignment: .leading)
         .padding(.horizontal, FilesColumns.leadingInset)
         .padding(.top, 16)
@@ -121,8 +120,20 @@ private struct UnreadFileRow: View {
 
   var body: some View {
     HStack(spacing: FilesColumns.spacing) {
-      RelativePathLabel(name: file.name, parent: file.parent)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(file.name)
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        if !file.parent.isEmpty {
+          Text(file.parent)
+            .font(.subheadline)
+            .foregroundStyle(Palette.inkTertiary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
       Text(file.reason)
         .foregroundStyle(Palette.inkSecondary)
         .lineLimit(2)

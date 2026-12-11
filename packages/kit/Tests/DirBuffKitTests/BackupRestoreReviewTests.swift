@@ -69,8 +69,7 @@ import Testing
     try new.store.recordBackup(
       SavedBackup(
         snapshotID: "x", savedAt: fixtureNow, filesNew: 0, filesChanged: 0, bytesAdded: 0,
-        skipped: [SkippedFile(path: "b.txt", reason: "denied")],
-        walk: BackupWalk(walkedAt: fixtureNow), versions: []),
+        skipped: [SkippedFile(path: "b.txt", reason: "denied")], versions: [], cloudOnlyCount: 3),
       for: try new.record(ownID), runID: nil, at: fixtureNow)
     #expect(try new.record(ownID).lastSuccessAt != nil)
 
@@ -94,6 +93,7 @@ import Testing
       #expect(record.failingSince == nil)
       #expect(record.failedRunsInARow == 0)
       #expect(record.skippedCount == 0)
+      #expect(record.cloudOnlyCount == 0)
       #expect(record.lastRunAt == moment)
     }
   }

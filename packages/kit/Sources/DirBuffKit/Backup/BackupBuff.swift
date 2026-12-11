@@ -166,7 +166,7 @@ public struct BackupBuff: BuffModule {
     guard let record = try store.backupRecord(folderID: folderID) else {
       return BackupStatus(
         lastRunAt: wear.lastRunAt, lastSuccessAt: nil, lastError: nil, failingSince: nil,
-        failedRunsInARow: 0, skipped: [], leftOut: [])
+        failedRunsInARow: 0, skipped: [], leftOut: [], cloudOnlyCount: 0)
     }
     return BackupStatus(
       lastRunAt: record.lastRunAt,
@@ -176,7 +176,7 @@ public struct BackupBuff: BuffModule {
       failedRunsInARow: record.failedRunsInARow,
       skipped: try store.backupSkipped(folderID: folderID),
       leftOut: try store.backupLeftOut(folderID: folderID),
-      walk: try store.backupWalk(folderID: folderID))
+      cloudOnlyCount: record.cloudOnlyCount)
   }
 
   /// From the database alone: nothing on the Mac or in the repository is read.
@@ -188,13 +188,9 @@ public struct BackupBuff: BuffModule {
 
   // MARK: - Run
 
-  /// The shortest wait Google's daily upload limit holds the runs for.
-  static let minimumUploadPause: TimeInterval = 15 * 60
-
   /// Saves the folder as one snapshot, records what changed for its Versions page, and the run
   /// for History. A folder the licence paused isn't backed up. Its history is thinned by
-  /// `maintain`, not here. Google's daily upload limit throws `BridgeFailure.uploadPaused` and
-  /// records only the pause (`Store.uploadsPausedUntil`), never a failed backup.
+  /// `maintain`, not here.
   public func run(
     _ folder: LocatedFolder, _ wear: Wear<BackupSettings>, context: RunContext
   ) async throws -> RunSummary {
@@ -222,7 +218,6 @@ public struct BackupBuff: BuffModule {
       let exclusions = try await Self.scan(
         root, leftOut: try store.backupLeftOut(folderID: folderID),
         home: try canonicalPath(of: home), own: canonicalOwnFolders)
-      let walkedAt = Date()
       let result = try await restic(session) { restic in
         try await restic.backup(
           URL(fileURLWithPath: root), tags: [record.resticTag], host: session.host,
@@ -243,11 +238,12 @@ public struct BackupBuff: BuffModule {
         savedAt: result.summary.backupStart ?? now,
         filesNew: Int(result.summary.filesNew),
         filesChanged: Int(result.summary.filesChanged),
-        bytesAdded: Int64(result.summary.dataAddedPacked),
-        skipped: uniqueByPath(
-          result.unreadable.map { SkippedFile(path: inside(root, $0.item), reason: $0.message) }),
-        walk: BackupWalk(exclusions.found, root: root, walkedAt: walkedAt),
-        versions: changedVersions)
+        bytesAdded: Int64(result.summary.dataAdded),
+        skipped: result.unreadable.map {
+          SkippedFile(path: inside(root, $0.item), reason: $0.message)
+        },
+        versions: changedVersions,
+        cloudOnlyCount: exclusions.cloudOnlyCount)
       try store.recordBackup(
         saved, for: record, runID: context.runID, startedAt: now, at: Date())
       Self.logger.info(
@@ -260,18 +256,6 @@ public struct BackupBuff: BuffModule {
       // Stopped, not failed: `lastRunAt` stays untouched, no outcome is recorded, and `endRun`
       // drops the empty History row.
       throw CancellationError()
-    } catch BridgeFailure.uploadPaused(let until) {
-      // Google's daily limit is a wait, not a failure: as a cancelled run, it records nothing,
-      // and the pause holds the next runs until it lifts. A lift due within moments (the oldest
-      // upload about to leave the day) still waits a while, so the runs can't spin against it.
-      let resumeAt = max(until, Date().addingTimeInterval(Self.minimumUploadPause))
-      do {
-        try store.recordUploadsPaused(until: resumeAt)
-      } catch let recording {
-        Self.logger.error(
-          "Couldn't keep the upload pause: \(String(describing: recording), privacy: .public)")
-      }
-      throw BridgeFailure.uploadPaused(until: resumeAt)
     } catch {
       await storage.noteFailure(error)
       do {
@@ -308,9 +292,6 @@ public struct BackupBuff: BuffModule {
     try Task.checkCancellation()
     return exclusions
   }
-
-  /// DirBuff's own folders, which a backup leaves out wherever they are.
-  public var ownFolderPaths: [String] { ownFolders.map(\.path) }
 
   /// DirBuff's own folders as restic sees them; one that can't be resolved isn't inside anything.
   private var canonicalOwnFolders: [String] {
@@ -375,13 +356,6 @@ public struct BackupBuff: BuffModule {
       }
     }
     return saved
-  }
-
-  /// restic names an item by its absolute path or relative to the folder, so one file can come
-  /// twice once both are made relative: Show Files, the card and History count it once.
-  private func uniqueByPath(_ skipped: [SkippedFile]) -> [SkippedFile] {
-    var seenPaths = Set<String>()
-    return skipped.filter { seenPaths.insert($0.path).inserted }
   }
 
   /// A path restic reported, as a path inside the folder.
@@ -717,13 +691,12 @@ public struct BackupStatus: Sendable, Equatable {
   public var skipped: [SkippedFile]
   /// What the user left out, besides `BackupDefaults`.
   public var leftOut: [LeaveOut]
-  /// What the latest walk of the folder found to leave out; nil before its first.
-  public var walk: BackupWalk?
+  public var cloudOnlyCount: Int
 
   public init(
     lastRunAt: Date, lastSuccessAt: Date? = nil, lastError: String? = nil,
     failingSince: Date? = nil, failedRunsInARow: Int = 0, skipped: [SkippedFile] = [],
-    leftOut: [LeaveOut] = [], walk: BackupWalk? = nil
+    leftOut: [LeaveOut] = [], cloudOnlyCount: Int = 0
   ) {
     self.lastRunAt = lastRunAt
     self.lastSuccessAt = lastSuccessAt
@@ -732,7 +705,7 @@ public struct BackupStatus: Sendable, Equatable {
     self.failedRunsInARow = failedRunsInARow
     self.skipped = skipped
     self.leftOut = leftOut
-    self.walk = walk
+    self.cloudOnlyCount = cloudOnlyCount
   }
 }
 

@@ -37,6 +37,11 @@ func filesCouldNotBeBackedUp(_ count: Int) -> String {
   count == 1 ? "1 file couldn't be backed up" : "\(count.formatted()) files couldn't be backed up"
 }
 
+/// "120 files only in iCloud".
+func filesOnlyInICloud(_ count: Int) -> String {
+  count == 1 ? "1 file only in iCloud" : "\(count.formatted()) files only in iCloud"
+}
+
 /// The time a moment is told by: "09:40" today, "Mon 10:20" within the week, else "Mon 3 Nov".
 func moment(_ date: Date, now: Date, calendar: Calendar) -> String {
   let style = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)

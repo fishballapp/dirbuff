@@ -94,12 +94,10 @@ extension AppModel {
     await backupAccountDidChange()
   }
 
-  /// After Sign Out: there is no account left to have problems, or uploads paused, and the Mac is
-  /// just not signed in.
+  /// After Sign Out: there is no account left to have problems, and the Mac is just not signed in.
   func googleDidSignOut() async {
     do {
       try engine.store.clearAllAccountProblems()
-      try engine.store.clearUploadsPause()
     } catch {
       logger.error(
         "Couldn't forget the account's problems: \(error.localizedDescription, privacy: .public)")

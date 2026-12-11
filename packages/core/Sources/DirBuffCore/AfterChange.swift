@@ -1,13 +1,11 @@
 import Foundation
 
 /// Why Backup's owed runs are held back, in the order they are told when several apply.
-public enum BackupHold: Sendable, Equatable {
+public enum BackupHold: Sendable, Equatable, CaseIterable {
   case offline
   case expensiveNetwork
   case lowPowerMode
   case lowBattery
-  /// Google takes no more uploads from the account until `until` (its daily upload limit).
-  case googleLimit(until: Date)
 
   /// What a row says while it waits.
   public var reason: String {
@@ -16,7 +14,6 @@ public enum BackupHold: Sendable, Equatable {
     case .expensiveNetwork: "Waiting for Wi-Fi"
     case .lowPowerMode: "Low Power Mode"
     case .lowBattery: "On battery"
-    case .googleLimit: "Waiting for Google"
     }
   }
 }
@@ -223,13 +220,6 @@ public struct AfterChangeTimer: Sendable, Equatable {
     entries[folderID] = entry
   }
 
-  /// A run met Google's daily upload limit. With the pause kept, it is owed again at once and
-  /// `next` holds it until `uploadsPausedUntil`; with none kept (it couldn't be saved, or there is
-  /// no account yet), nothing would hold it, so it waits `spacing` as a failed run does.
-  public mutating func metUploadLimit(_ folderID: Int64, isPauseKept: Bool) {
-    if isPauseKept { cancelled(folderID) } else { ended(folderID, succeeded: false) }
-  }
-
   /// The check ran, whatever it found: it is asked again after `check`.
   public mutating func checked(at date: Date) {
     lastCheckAt = date
@@ -271,22 +261,19 @@ public struct AfterChangeTimer: Sendable, Equatable {
   ///
   /// While the Google account is held (`isAccountHeld`: signed out, Drive full, the backup gone
   /// or in the Bin) no run or `maintain` starts, and none is wasted failing: they stay owed, and
-  /// the check, which finds the cause gone, goes on, after which they run. Until
-  /// `uploadsPausedUntil` (Google's daily upload limit) owed runs wait too, and the timer wakes
-  /// then to run them.
+  /// the check, which finds the cause gone, goes on, after which they run.
   public func next(
     now: Date, conditions: BackupConditions, isAccountHeld: Bool = false,
-    uploadsPausedUntil: Date? = nil, calendar: Calendar = .current
+    calendar: Calendar = .current
   ) -> AfterChangeStep {
     let nextCheck = entries.isEmpty ? nil : lastCheckAt.map { $0.addingTimeInterval(check) }
     let isCheckDue = !entries.isEmpty && (nextCheck.map { $0 <= now } ?? true)
     if isCheckDue, conditions.network != .offline { return .check }
 
     let maintenance = maintenanceDue(now: now, calendar: calendar)
-    let uploadsResumeAt = uploadsPausedUntil.flatMap { $0 > now ? $0 : nil }
     let wakes =
       entries.keys.compactMap { dueAt($0, now: now) }
-      + [nextCheck, maintenance.date, uploadsResumeAt]
+      + [nextCheck, maintenance.date]
       .compactMap(\.self)
     let wake = wakes.filter { $0 > now }.min()
 
@@ -294,9 +281,6 @@ public struct AfterChangeTimer: Sendable, Equatable {
     if let first = owed(at: now).first {
       guard hold == nil else { return .wait(until: wake, heldBy: hold) }
       guard !isAccountHeld else { return .wait(until: wake, heldBy: nil) }
-      if let uploadsResumeAt {
-        return .wait(until: wake, heldBy: .googleLimit(until: uploadsResumeAt))
-      }
       return .run(folderID: first.folderID, dueAt: first.dueAt)
     }
     guard maintenance == .now else { return .wait(until: wake, heldBy: nil) }

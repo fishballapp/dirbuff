@@ -14,18 +14,16 @@ import Testing
     let root = try canonicalPath(of: scratch.folder("folder"))
     defer { Self.restorePermissions(in: root) }
     let found = try Self.makeTreeWithEveryCase(in: root)
-    let paths: Set = [
-      root + "/left/out", root + "/left/file.db", root + "/person/Library", root + "/own",
-    ]
+    let paths: Set = [root + "/left/out", root + "/person/Library", root + "/own"]
 
     let bulk = Exclusions.walk(root, skippingNames: Self.names, skippingPaths: paths)
     let fts = FtsExclusionsWalk.walk(root, skippingNames: Self.names, skippingPaths: paths)
 
-    #expect(bulk.timeMachine.sorted() == fts.timeMachineExcluded.sorted())
-    #expect(bulk.onlyInICloud == fts.cloudOnly)
+    #expect(bulk.timeMachineExcluded.sorted() == fts.timeMachineExcluded.sorted())
+    #expect(bulk.cloudOnly == fts.cloudOnly)
     // Not agreeing on nothing: both found exactly the entries that carry the attribute and aren't
     // left out, inside a folder that was left out, or inside one that was found.
-    #expect(bulk.timeMachine.sorted() == found.map { root + "/" + $0 }.sorted())
+    #expect(bulk.timeMachineExcluded.sorted() == found.map { root + "/" + $0 }.sorted())
   }
 
   @Test func anEntryIsCloudOnlyWhenItsFlagsSayDataless() {
@@ -221,16 +219,16 @@ import Testing
     try mark("a/b/nested-cache/data.db")
     try make("not-a-cache/CACHEDIR.TAG", contents: "just a file")
 
-    // What is left out by name or by path, a file or a folder, is in no category and never
-    // looked into.
+    // What is left out by name (a file with a left-out name is not) or by path is never looked into.
     for path in [
       "node_modules/x.db", "a/.git/x.db", "extra/x.db", "left/out/x.db", "person/Library/x.db",
-      "own/x.db", "a/extra", "left/file.db",
+      "own/x.db",
     ] {
       try make(path)
       try mark(path)
     }
     for path in ["node_modules", "a/.git", "own"] { try mark(path) }
+    try makeFound("a/extra")
     try makeFound("person/Documents/x.db")
     try make("left/other.db")
 

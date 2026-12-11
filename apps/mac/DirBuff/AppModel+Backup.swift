@@ -135,11 +135,6 @@ extension AppModel: AfterChangeWork {
       return .saved
     } catch is CancellationError where work.isCancelled {
       return .cancelled
-    } catch BridgeFailure.uploadPaused(let until) {
-      logger.info(
-        "Backup of folder \(folderID) waits for Google's daily upload limit until \(until, privacy: .public)"
-      )
-      return .uploadsPaused
     } catch {
       logger.error(
         "Backup of folder \(folderID) failed: \(backupErrorLogSummary(error), privacy: .public)")
@@ -174,47 +169,31 @@ extension AppModel: AfterChangeWork {
     }
   }
 
-  func uploadsPausedUntil(now: Date) -> Date? {
-    do {
-      return try engine.store.uploadsPausedUntil(now: now)
-    } catch {
-      logger.error(
-        "Couldn't read the upload pause: \(error.localizedDescription, privacy: .public)")
-      return nil
-    }
-  }
-
   /// The hourly check, change or not.
   func checkAccount() async {
     await checkBackupAccount()
     await backupAccountDidChange()
   }
 
-  /// The day's upkeep, then the weekly check when it's due, even after a failed upkeep
-  /// (`upkeepThenCheck`). A failed upkeep returns false, so it is tried again. A check that
-  /// couldn't run is tried at the next upkeep; what one found is kept for the states to show.
-  /// Stopped for an update, neither has run, so both run after the relaunch.
+  /// The day's upkeep, then the weekly check when it's due. A check that couldn't run is tried
+  /// at the next upkeep; what one found is kept for the states to show. Stopped for an update, it
+  /// hasn't run, so it runs after the relaunch.
   func maintain() async -> Bool {
     guard await isSignedIn(), !isAccountHeld, !isBackupPausedForUpdate else { return false }
-    return await upkeepThenCheck({ await upkeep() }, check: { await check(onlyIfDue: true) })
-  }
-
-  private func upkeep() async -> UpkeepOutcome {
     let backup = backup
-    let upkeepTask = Task.detached { try await backup.maintain() }
-    maintenanceTask = upkeepTask
+    let upkeep = Task.detached { try await backup.maintain() }
+    maintenanceTask = upkeep
     defer { maintenanceTask = nil }
     do {
-      try await upkeepTask.value
-      return .done
-    } catch _ where upkeepTask.isCancelled {
-      return .stopped
+      try await upkeep.value
+    } catch _ where upkeep.isCancelled {
+      return false
     } catch {
       logger.error("Backup's upkeep failed: \(String(describing: error), privacy: .public)")
       await backupAccountDidChange()
-      // The failure found the account held (signed out, Drive full): the check would fail too.
-      return isAccountHeld ? .stopped : .failed
+      return false
     }
+    return await check(onlyIfDue: true)
   }
 
   /// `dirbuff://check-now`: the weekly check, due or not.
@@ -226,8 +205,7 @@ extension AppModel: AfterChangeWork {
   /// Stopped for an update, the check records nothing and returns false so `maintain()` stays due
   /// after the relaunch.
   private func check(onlyIfDue: Bool) async -> Bool {
-    // Asked again here: the upkeep before it may have found the account signed out or held.
-    guard await isSignedIn(), !isAccountHeld, !isBackupPausedForUpdate else { return false }
+    guard !isBackupPausedForUpdate else { return false }
     let backup = backup
     let weeklyCheck = Task.detached {
       if try !onlyIfDue || backup.isCheckDue() { try await backup.check() }
@@ -343,24 +321,6 @@ extension AppModel: AfterChangeWork {
   /// Files.
   func unreadFiles(folderID: Int64) -> UnreadFilesState? {
     report(id: folderID).flatMap(UnreadFilesState.init)
-  }
-
-  // MARK: - What's Left Out
-
-  /// What the folder's backups leave out: What's Left Out…. Nil once it no longer wears Backup.
-  /// What's Left Out…, with `existingPaths` the paths `leftOutPathsToCheck` found on disk: the
-  /// page itself never touches the disk.
-  func leftOut(folderID: Int64, existingPaths: Set<String>) -> LeftOutPageState? {
-    report(id: folderID).flatMap {
-      LeftOutPageState($0, ownFolders: backup.ownFolderPaths, pathExists: existingPaths.contains)
-    }
-  }
-
-  /// The paths What's Left Out… shows in Finder if they're on disk, to check off the main actor.
-  func leftOutPathsToCheck(folderID: Int64) -> Set<String> {
-    report(id: folderID).map {
-      LeftOutPageState.pathsToCheck($0, ownFolders: backup.ownFolderPaths)
-    } ?? []
   }
 
   /// **Leave Out**: the file's path joins the folder's leave-outs, so the row clears and the next

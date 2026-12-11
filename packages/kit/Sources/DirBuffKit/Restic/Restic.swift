@@ -93,10 +93,8 @@ public struct Restic: Sendable {
     for case .backupSummary(let summary) in completed.messages {
       return BackupResult(
         summary: summary, exit: completed.exit,
-        // restic reports a folder it can't open twice, as it scans and as it saves; the scan's
-        // report only feeds its estimate, so what's missing from the snapshot is the rest.
         unreadable: completed.messages.compactMap { message in
-          if case .itemError(let error) = message, error.during != "scan" { error } else { nil }
+          if case .itemError(let error) = message { error } else { nil }
         })
     }
     throw ResticFailure.unusable("restic printed no summary of the backup")

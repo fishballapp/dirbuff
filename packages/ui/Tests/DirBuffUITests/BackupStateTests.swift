@@ -43,14 +43,14 @@ private func backup(
 }
 
 private func status(
-  lastSuccess: TimeInterval? = 12 * 60, walk: BackupWalk? = nil, skipped: [SkippedFile] = [],
+  lastSuccess: TimeInterval? = 12 * 60, cloudOnly: Int = 0, skipped: [SkippedFile] = [],
   failedRuns: Int = 0, failingFor: TimeInterval = 0, lastError: String? = nil
 ) -> BackupStatus {
   BackupStatus(
     lastRunAt: now.addingTimeInterval(-(lastSuccess ?? 60)),
     lastSuccessAt: lastSuccess.map { now.addingTimeInterval(-$0) }, lastError: lastError,
     failingSince: failedRuns > 0 ? now.addingTimeInterval(-failingFor) : nil,
-    failedRunsInARow: failedRuns, skipped: skipped, walk: walk)
+    failedRunsInARow: failedRuns, skipped: skipped, cloudOnlyCount: cloudOnly)
 }
 
 private func progress(_ id: Int64 = 1, done: Int64 = 1_200_000_000, total: Int64 = 3_400_000_000)
@@ -180,16 +180,6 @@ private func row(
     #expect(waiting?.setting == "Backup goes on once you sign in")
     #expect(waiting?.state.mark == .atRest)
     #expect(waiting?.state.pillReason == nil)
-  }
-
-  /// Google's daily upload limit holds the runs (`BackupHold.googleLimit`): the row waits, calm,
-  /// and says when uploads go on, not that backups are failing.
-  @Test func waitsForGooglesDailyLimitUntilItLifts() {
-    let resumesAt = now.addingTimeInterval(8_000)
-    let drive = DriveState.waiting(DriveState.Wait(.googleLimit(until: resumesAt)))
-    let waiting = row(backup(status: status(failedRuns: 0), drive: drive))
-    #expect(waiting?.status == "Waiting for Google until \(timeOfDay(resumesAt))")
-    #expect(waiting?.state.mark == .atRest)
   }
 
   @Test func theAccountOutranksTheFoldersOwnRecord() {
