@@ -28,7 +28,8 @@ import Testing
     try store.recordBackup(
       SavedBackup(
         snapshotID: "snap", savedAt: date, filesNew: 3, filesChanged: 2, bytesAdded: 500,
-        skipped: [SkippedFile(path: "a", reason: "locked")], versions: [], cloudOnlyCount: 0),
+        skipped: [SkippedFile(path: "a", reason: "locked")], walk: BackupWalk(walkedAt: date),
+        versions: []),
       for: try require(store.backupRecord(folderID: id)), runID: runID, at: date)
   }
 

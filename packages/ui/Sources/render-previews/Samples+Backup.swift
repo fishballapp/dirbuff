@@ -13,7 +13,7 @@ extension Samples {
   /// What a folder's Backup has done, the way the database reads it.
   static func backupStatus(
     lastSuccess: TimeInterval? = 12 * 60,
-    cloudOnly: Int = 0,
+    walk: BackupWalk? = nil,
     skipped: [SkippedFile] = [],
     failedRuns: Int = 0,
     failingFor: TimeInterval = 0,
@@ -26,7 +26,7 @@ extension Samples {
       failingSince: failedRuns > 0 ? ago(failingFor) : nil,
       failedRunsInARow: failedRuns,
       skipped: skipped,
-      cloudOnlyCount: cloudOnly)
+      walk: walk)
   }
 
   /// A folder in the sample home that wears Backup, and Temporary too when `temporary` is given.
@@ -107,7 +107,8 @@ extension Samples {
   static var backupOwnStates: [FolderReport] {
     [
       backupReport(id: 1, "Documents", temporary: TemporarySettings(maxAgeDays: 90)),
-      backupReport(id: 2, "Pictures", status: backupStatus(lastSuccess: 5 * 60, cloudOnly: 120)),
+      backupReport(
+        id: 2, "Pictures", status: backupStatus(lastSuccess: 5 * 60, walk: picturesWalk)),
       backupReport(id: 3, "Desktop"),
       backupReport(id: 4, "Projects", status: backupStatus(skipped: unreadableFiles)),
       backupReport(id: 5, "Music", status: failingStatus),
@@ -200,5 +201,16 @@ extension Samples {
         home: pageHome),
       licence: .licensed, protectedFolderPaths: [], binName: binName)
     return snapshot.menu(for: URL(fileURLWithPath: "\(pageHome)/\(folder)"))
+  }
+}
+
+extension Samples {
+  /// Pictures' last walk: 120 photos only in iCloud.
+  static var picturesWalk: BackupWalk {
+    BackupWalk(
+      walkedAt: pageMoment.addingTimeInterval(-5 * 60),
+      onlyInICloud: BackupWalk.Found(
+        totalCount: 120,
+        paths: (1...100).map { "2024/IMG_\(4_000 + $0).HEIC" }))
   }
 }

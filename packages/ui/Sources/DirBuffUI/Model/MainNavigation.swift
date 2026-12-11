@@ -14,7 +14,8 @@ public struct MainNavigation: Hashable, Sendable {
   /// sidebar row it belongs to: a folder's files and History over its page, a run over History.
   public init(opening page: MainPage) {
     switch page {
-    case .files(let id), .folderHistory(let id), .unreadFiles(let id), .backup(let id):
+    case .files(let id), .folderHistory(let id), .unreadFiles(let id), .backup(let id),
+      .leftOut(let id):
       self.init(.folder(id), path: [page])
     case .run: self.init(.history, path: [page])
     }
@@ -74,10 +75,14 @@ public enum MainPage: Hashable, Sendable {
   case unreadFiles(Int64)
   /// Browse Backup…: the backup page of a Backup folder.
   case backup(Int64)
+  /// What's Left Out…: what a Backup folder's backups leave out.
+  case leftOut(Int64)
 
   var folderID: Int64? {
     switch self {
-    case .files(let id), .folderHistory(let id), .unreadFiles(let id), .backup(let id): id
+    case .files(let id), .folderHistory(let id), .unreadFiles(let id), .backup(let id),
+      .leftOut(let id):
+      id
     case .run: nil
     }
   }

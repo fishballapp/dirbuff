@@ -96,6 +96,19 @@ import os
       try backup.leftOut(folderID: folderID) == [
         .name("#hash"), .name("odd*[name]$HOME"), .path("Projects/old.zip"),
       ])
+    // What the walk found is kept for What's Left Out: what a rule names by path (Library) or
+    // by name alone (.DS_Store) isn't listed.
+    let wear = try #require(try backup.wear(folderID: folderID))
+    let walk = try #require(try backup.read(wear).walk)
+    #expect(
+      Set(walk.buildFolders.paths) == [
+        "code/node_modules", "code/.venv", "code/.next", "code/.turbo", "code/.terraform",
+        "code/__pycache__",
+      ])
+    #expect(walk.buildFolders.totalCount == 6)
+    #expect(walk.caches == BackupWalk.Found(totalCount: 1, paths: ["cache"]))
+    #expect(walk.timeMachine == BackupWalk.Found(totalCount: 2, paths: ["excluded.db", "sticky"]))
+    #expect(walk.onlyInICloud == BackupWalk.Found())
   }
 
   /// macOS keeps the media libraries and the Bin from an app without Full Disk Access: read,
@@ -715,7 +728,8 @@ import os
       SavedBackup(
         snapshotID: "old", savedAt: fixtureNow, filesNew: 1, filesChanged: 1, bytesAdded: 10,
         skipped: [SkippedFile(path: "a", reason: "locked")],
-        versions: [SavedVersion(path: "b", change: .changed, size: 1)], cloudOnlyCount: 0),
+        walk: BackupWalk(walkedAt: fixtureNow),
+        versions: [SavedVersion(path: "b", change: .changed, size: 1)]),
       for: old, runID: runID, startedAt: fixtureNow, at: fixtureNow)
     try fixture.store.recordBackupFailure(
       "boom", for: old, runID: runID, startedAt: fixtureNow, at: fixtureNow)
@@ -772,7 +786,7 @@ import os
           SkippedFile(path: "private/locked.txt", reason: "permission denied"),
           SkippedFile(path: "other.txt", reason: "permission denied"),
         ],
-        versions: nil, cloudOnlyCount: 0),
+        walk: BackupWalk(walkedAt: fixtureNow), versions: nil),
       for: record, runID: runID, startedAt: fixtureNow, at: fixtureNow)
 
     #expect(try fixture.store.backupSkipped(folderID: folderID).map(\.path) == ["other.txt"])

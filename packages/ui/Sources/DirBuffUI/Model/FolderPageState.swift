@@ -130,16 +130,12 @@ public struct FolderPageActions {
   public var showHistory: (_ folderID: Int64) -> Void = { _ in }
   /// Saves the folder's Backup settings; the change takes effect at once.
   public var changeBackupSettings: (_ folderID: Int64, BackupSettings) -> Void = { _, _ in }
-  /// **Bring Back**: something the user left out goes into the folder's backups again.
-  public var bringBack: (_ folderID: Int64, LeaveOut) -> Void = { _, _ in }
   /// Opens Google sign-in for a folder whose Backup waits for it.
   public var signIn: (_ folderID: Int64) -> Void = { _ in }
   /// Browse Backup…: pushes the Backup folder's backup page.
   public var browseBackup: (_ folderID: Int64) -> Void = { _ in }
-  /// Leave Out › Choose Files or Folders…: picks what inside the folder its backups leave out.
-  public var chooseFilesToLeaveOut: (_ folderID: Int64) -> Void = { _ in }
-  /// Leave Out › Leave Out by Name…: opens the sheet that leaves out everything of one name.
-  public var leaveOutByName: (_ folderID: Int64) -> Void = { _ in }
+  /// What's Left Out…: pushes what the Backup folder's backups leave out.
+  public var showLeftOut: (_ folderID: Int64) -> Void = { _ in }
 
   public init() {}
 }

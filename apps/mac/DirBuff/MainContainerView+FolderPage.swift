@@ -32,7 +32,6 @@ extension MainContainerView {
       guard appModel.report(id: id)?.backupWear != nil else { return }
       Task { await appModel.save(settings, folderID: id) }
     }
-    pageActions.bringBack = { id, item in Task { await appModel.bringBack(item, folderID: id) } }
     pageActions.signIn = { id in
       guard let folder = appModel.folder(id: id) else { return }
       appModel.askToSignIn(
@@ -40,10 +39,7 @@ extension MainContainerView {
           folderName: URL(fileURLWithPath: folder.path).lastPathComponent, folderPath: folder.path))
     }
     pageActions.browseBackup = { id in windowState.navigation.open(.backup(id)) }
-    pageActions.chooseFilesToLeaveOut = { id in
-      Task { await appModel.chooseFilesToLeaveOut(folderID: id, window: NSApp.keyWindow) }
-    }
-    pageActions.leaveOutByName = { id in appModel.askToLeaveOutByName(folderID: id) }
+    pageActions.showLeftOut = { id in windowState.navigation.open(.leftOut(id)) }
     pageActions.showFiles = { id in windowState.navigation.open(.files(id)) }
     pageActions.showHistory = { id in windowState.navigation.open(.folderHistory(id)) }
     return pageActions

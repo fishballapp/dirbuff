@@ -166,7 +166,7 @@ public struct BackupBuff: BuffModule {
     guard let record = try store.backupRecord(folderID: folderID) else {
       return BackupStatus(
         lastRunAt: wear.lastRunAt, lastSuccessAt: nil, lastError: nil, failingSince: nil,
-        failedRunsInARow: 0, skipped: [], leftOut: [], cloudOnlyCount: 0)
+        failedRunsInARow: 0, skipped: [], leftOut: [])
     }
     return BackupStatus(
       lastRunAt: record.lastRunAt,
@@ -176,7 +176,7 @@ public struct BackupBuff: BuffModule {
       failedRunsInARow: record.failedRunsInARow,
       skipped: try store.backupSkipped(folderID: folderID),
       leftOut: try store.backupLeftOut(folderID: folderID),
-      cloudOnlyCount: record.cloudOnlyCount)
+      walk: try store.backupWalk(folderID: folderID))
   }
 
   /// From the database alone: nothing on the Mac or in the repository is read.
@@ -222,6 +222,7 @@ public struct BackupBuff: BuffModule {
       let exclusions = try await Self.scan(
         root, leftOut: try store.backupLeftOut(folderID: folderID),
         home: try canonicalPath(of: home), own: canonicalOwnFolders)
+      let walkedAt = Date()
       let result = try await restic(session) { restic in
         try await restic.backup(
           URL(fileURLWithPath: root), tags: [record.resticTag], host: session.host,
@@ -245,8 +246,8 @@ public struct BackupBuff: BuffModule {
         bytesAdded: Int64(result.summary.dataAddedPacked),
         skipped: uniqueByPath(
           result.unreadable.map { SkippedFile(path: inside(root, $0.item), reason: $0.message) }),
-        versions: changedVersions,
-        cloudOnlyCount: exclusions.cloudOnlyCount)
+        walk: BackupWalk(exclusions.found, root: root, walkedAt: walkedAt),
+        versions: changedVersions)
       try store.recordBackup(
         saved, for: record, runID: context.runID, startedAt: now, at: Date())
       Self.logger.info(
@@ -307,6 +308,9 @@ public struct BackupBuff: BuffModule {
     try Task.checkCancellation()
     return exclusions
   }
+
+  /// DirBuff's own folders, which a backup leaves out wherever they are.
+  public var ownFolderPaths: [String] { ownFolders.map(\.path) }
 
   /// DirBuff's own folders as restic sees them; one that can't be resolved isn't inside anything.
   private var canonicalOwnFolders: [String] {
@@ -713,12 +717,13 @@ public struct BackupStatus: Sendable, Equatable {
   public var skipped: [SkippedFile]
   /// What the user left out, besides `BackupDefaults`.
   public var leftOut: [LeaveOut]
-  public var cloudOnlyCount: Int
+  /// What the latest walk of the folder found to leave out; nil before its first.
+  public var walk: BackupWalk?
 
   public init(
     lastRunAt: Date, lastSuccessAt: Date? = nil, lastError: String? = nil,
     failingSince: Date? = nil, failedRunsInARow: Int = 0, skipped: [SkippedFile] = [],
-    leftOut: [LeaveOut] = [], cloudOnlyCount: Int = 0
+    leftOut: [LeaveOut] = [], walk: BackupWalk? = nil
   ) {
     self.lastRunAt = lastRunAt
     self.lastSuccessAt = lastSuccessAt
@@ -727,7 +732,7 @@ public struct BackupStatus: Sendable, Equatable {
     self.failedRunsInARow = failedRunsInARow
     self.skipped = skipped
     self.leftOut = leftOut
-    self.cloudOnlyCount = cloudOnlyCount
+    self.walk = walk
   }
 }
 

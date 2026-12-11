@@ -43,14 +43,14 @@ private func backup(
 }
 
 private func status(
-  lastSuccess: TimeInterval? = 12 * 60, cloudOnly: Int = 0, skipped: [SkippedFile] = [],
+  lastSuccess: TimeInterval? = 12 * 60, walk: BackupWalk? = nil, skipped: [SkippedFile] = [],
   failedRuns: Int = 0, failingFor: TimeInterval = 0, lastError: String? = nil
 ) -> BackupStatus {
   BackupStatus(
     lastRunAt: now.addingTimeInterval(-(lastSuccess ?? 60)),
     lastSuccessAt: lastSuccess.map { now.addingTimeInterval(-$0) }, lastError: lastError,
     failingSince: failedRuns > 0 ? now.addingTimeInterval(-failingFor) : nil,
-    failedRunsInARow: failedRuns, skipped: skipped, cloudOnlyCount: cloudOnly)
+    failedRunsInARow: failedRuns, skipped: skipped, walk: walk)
 }
 
 private func progress(_ id: Int64 = 1, done: Int64 = 1_200_000_000, total: Int64 = 3_400_000_000)

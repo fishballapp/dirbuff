@@ -109,6 +109,7 @@ struct MainContainerView: View {
         case .run(let id): AnyView(runPage(id, now: now))
         case .unreadFiles(let id): AnyView(unreadFilesPage(id))
         case .backup(let id): AnyView(backupPage(id))
+        case .leftOut(let id): AnyView(leftOutPage(id))
         }
       }
     )

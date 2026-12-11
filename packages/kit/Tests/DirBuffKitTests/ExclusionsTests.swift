@@ -36,7 +36,7 @@ import Testing
     let exclusions = Exclusions.scan(
       root, leftOut: [.path("left/out"), .name("extra")], home: root, own: ["/elsewhere"])
 
-    #expect(exclusions.cloudOnlyCount == 0)
+    #expect(exclusions.found.onlyInICloud.isEmpty)
     #expect(
       exclusions.patterns
         == (BackupDefaults.leftOutNames + BackupDefaults.volumeMetadataNames).appending("extra")

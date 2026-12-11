@@ -4,7 +4,8 @@ import DirBuffCore
 @testable import DirBuffKit
 
 /// The walk `Exclusions` made before it read a folder's attributes in bulk: `fts`, a `stat` for
-/// every entry and a `getxattr` for each. It stays as the reference the bulk walk must agree with.
+/// every entry and a `getxattr` for each. It stays as the reference the bulk walk must agree with,
+/// and passes over what is left out by name or path, file or folder, as the bulk walk does.
 enum FtsExclusionsWalk {
   static func walk(
     _ folder: String, skippingNames names: Set<String>, skippingPaths paths: Set<String>
@@ -25,14 +26,12 @@ enum FtsExclusionsWalk {
       else { continue }
       let isFolder = info == FTS_D
       let path = { String(cString: entry.pointee.fts_path) }
-      if isFolder {
-        let path = path()
-        if names.contains(String(path.split(separator: "/").last ?? "")) || paths.contains(path)
-          || Exclusions.isCache(accessPath)
-        {
-          fts_set(stream, entry, FTS_SKIP)
-          continue
-        }
+      // What is left out by name or by path, file or folder, is in no category.
+      if names.contains(String(path().split(separator: "/").last ?? "")) || paths.contains(path())
+        || (isFolder && Exclusions.isCache(accessPath))
+      {
+        if isFolder { fts_set(stream, entry, FTS_SKIP) }
+        continue
       }
       let isCloudOnly = entry.pointee.fts_statp.pointee.st_flags & UInt32(SF_DATALESS) != 0
       let isTimeMachineExcluded =

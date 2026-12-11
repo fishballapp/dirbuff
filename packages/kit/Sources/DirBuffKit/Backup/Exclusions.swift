@@ -9,8 +9,21 @@ import DirBuffCore
 /// doesn't go into what's left out anyway.
 struct Exclusions: Equatable {
   var patterns: [String]
-  /// Files and folders left out because they are only in iCloud.
-  var cloudOnlyCount: Int
+  /// What the walk found to leave out besides the patterns', each as an absolute path.
+  var found: Found
+
+  /// What a walk of a folder leaves out that no rule names by its path: what the What's Left Out
+  /// page lists. `.DS_Store` and macOS's drive folders are left out by rule alone, never listed.
+  struct Found: Equatable {
+    /// Only in iCloud: reading one would download it.
+    var onlyInICloud: [String] = []
+    /// Carrying Time Machine's attribute.
+    var timeMachine: [String] = []
+    /// Folders holding a `CACHEDIR.TAG`.
+    var caches: [String] = []
+    /// Folders named in `BackupDefaults.buildFolderNames`.
+    var buildFolders: [String] = []
+  }
 
   /// `folder`, `home` and `own` (DirBuff's own folders, left out wherever they are) are canonical
   /// paths, as restic sees them. A cancelled scan stops at the next folder it would list.
@@ -25,13 +38,11 @@ struct Exclusions: Equatable {
     let found = walk(folder, skippingNames: names, skippingPaths: paths, isCancelled: isCancelled)
     let byName = uniqueUTF8(names.sorted().flatMap { Self.namePatterns($0, below: folder) })
     let byPath =
-      paths.union(found.timeMachineExcluded).union(found.cloudOnly)
+      paths.union(found.timeMachine).union(found.onlyInICloud)
       .filter { !hasLineBreak($0) }
       .sorted()
       .map(escaped)
-    return Exclusions(
-      patterns: byName + byPath,
-      cloudOnlyCount: found.cloudOnly.count)
+    return Exclusions(patterns: byName + byPath, found: found)
   }
 
   /// The folders and files inside `folder` left out by their path: Home's defaults, DirBuff's own
@@ -111,34 +122,55 @@ struct Exclusions: Equatable {
   }
 
   /// Visits every entry under `folder` (a link is listed, never followed, as restic does) except
-  /// inside what is left out, found, or a `CACHEDIR.TAG` folder. Once `isCancelled`, it lists no
-  /// more folders and returns what it found so far.
+  /// inside what is left out, found, or a `CACHEDIR.TAG` folder. What is left out by name or by
+  /// path, file or folder, is passed over before anything else is asked of it, so it lands in no
+  /// category: only a build folder left out by its name alone is counted, as one. Once
+  /// `isCancelled`, it lists no more folders and returns what it found so far.
   static func walk(
     _ folder: String, skippingNames names: Set<String>, skippingPaths paths: Set<String>,
     isCancelled: () -> Bool = { false }
-  ) -> (timeMachineExcluded: [String], cloudOnly: [String]) {
-    var timeMachineExcluded: [String] = []
-    var cloudOnly: [String] = []
+  ) -> Found {
+    let buildFolderNames = Set(BackupDefaults.buildFolderNames)
+    // Only an entry of these folders can be one left out by path, so no other entry's path is
+    // built just to look it up.
+    let pathParents = Set(paths.map(parent))
+    var found = Found()
     var pending = [folder]
     let buffer = UnsafeMutableRawPointer.allocate(byteCount: listingSize, alignment: 8)
     defer { buffer.deallocate() }
     while let directory = pending.popLast() {
       guard !isCancelled() else { break }
+      let mayHoldPaths = pathParents.contains(BackupDefaults.trimmedPath(directory))
       for entry in entries(in: directory, buffer: buffer) {
         let path = { BackupDefaults.joining(directory, relativePath: entry.name) }
-        if entry.isFolder, names.contains(entry.name) || paths.contains(path()) || isCache(path()) {
+        let isLeftOutByPath = mayHoldPaths && paths.contains(path())
+        if isLeftOutByPath || names.contains(entry.name) {
+          if entry.isFolder, !isLeftOutByPath, buildFolderNames.contains(entry.name) {
+            found.buildFolders.append(path())
+          }
+          continue
+        }
+        if entry.isFolder, isCache(path()) {
+          found.caches.append(path())
           continue
         }
         if entry.isCloudOnly {
-          cloudOnly.append(path())
+          found.onlyInICloud.append(path())
         } else if entry.mayHaveExtendedAttributes && hasTimeMachineExclusion(path()) {
-          timeMachineExcluded.append(path())
+          found.timeMachine.append(path())
         } else if entry.isFolder {
           pending.append(path())
         }
       }
     }
-    return (timeMachineExcluded, cloudOnly)
+    return found
+  }
+
+  /// The folder `path` is in: "/" for one at the top of the disk.
+  private static func parent(_ path: String) -> String {
+    let trimmed = BackupDefaults.trimmedPath(path)
+    guard let slash = trimmed.lastIndex(of: "/") else { return "" }
+    return slash == trimmed.startIndex ? "/" : String(trimmed[..<slash])
   }
 
   /// Whether `path` itself (a link is not followed) carries Time Machine's attribute.

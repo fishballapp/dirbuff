@@ -54,17 +54,11 @@ public struct BuffCardView: View {
 
       if let backup = card.backup {
         Palette.rule.frame(height: 1)
-        BackupCardSections(
-          detail: backup,
-          onChooseFilesToLeaveOut: { pageActions.chooseFilesToLeaveOut(folder.id) },
-          onLeaveOutByName: { pageActions.leaveOutByName(folder.id) },
-          onBringBack: { pageActions.bringBack(folder.id, $0) }
-        )
-        .id(folder.id)
-        .padding(.leading, Self.summaryInset)
-        .padding(.trailing, 22)
-        .padding(.top, 14)
-        .padding(.bottom, 18)
+        BackupCardSections(detail: backup)
+          .padding(.leading, Self.summaryInset)
+          .padding(.trailing, 22)
+          .padding(.top, 14)
+          .padding(.bottom, 18)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -129,6 +123,7 @@ public struct BuffCardView: View {
           Button("What's Cleared Next…") { pageActions.showFiles(folder.id) }
         }
         if card.backup != nil {
+          Button("What's Left Out…") { pageActions.showLeftOut(folder.id) }
           Button("Browse Backup…") { pageActions.browseBackup(folder.id) }
         }
         // It asks first, so a quiet icon is enough.

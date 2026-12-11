@@ -15,14 +15,11 @@ extension CardWords {
       canShowFiles: false,
       backup: BackupCardDetail(
         account: googleAccount,
-        leftOut: backupLeftOut(folder: folderPath, home: home, binName: binName),
-        userLeftOut: (status?.leftOut ?? []).map(LeftOutItem.init),
         recent: backupAttempts.prefix(BackupCardDetail.recentCount).map {
           BackupRunLine($0, now: now, calendar: calendar, isResuming: row.isResuming)
         },
         canSignIn: drive == .notSignedIn && row.state.isWaiting,
-        hasDetails: drive == .partMissing || status?.lastError != nil,
-        chooseFilesDisabledReason: chooseFilesDisabledReason))
+        hasDetails: drive == .partMissing || status?.lastError != nil))
     switch row.state {
     case .atRest:
       card.detail = FolderSentence(atRestDetail(status))
@@ -59,25 +56,12 @@ extension CardWords {
     return card
   }
 
-  /// Why Choose Files or Folders… can't open: there is no folder to choose from.
-  private var chooseFilesDisabledReason: String? {
-    switch problem {
-    case .missing: "DirBuff can't find this folder."
-    case .unreachable: "\(volumeName(folderPath) ?? "The drive") isn't connected."
-    case .noAccess: "DirBuff doesn't have access to this folder."
-    case nil: nil
-    }
-  }
-
-  /// What the backup keeps doing, and what it leaves aside.
+  /// What the backup keeps doing.
   private func atRestDetail(_ status: BackupStatus?) -> String {
-    guard let status, status.lastSuccessAt != nil else {
+    guard status?.lastSuccessAt != nil else {
       return "The first backup starts within the hour, then every hour after a change."
     }
-    let cloudOnly =
-      status.cloudOnlyCount > 0
-      ? " Files that live only in iCloud aren't included until they're downloaded." : ""
-    return "Changes are backed up within an hour of being made." + cloudOnly
+    return "Changes are backed up within an hour of being made."
   }
 
   private func needsYouDetail(

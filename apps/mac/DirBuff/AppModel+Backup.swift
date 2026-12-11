@@ -345,6 +345,24 @@ extension AppModel: AfterChangeWork {
     report(id: folderID).flatMap(UnreadFilesState.init)
   }
 
+  // MARK: - What's Left Out
+
+  /// What the folder's backups leave out: What's Left Out…. Nil once it no longer wears Backup.
+  /// What's Left Out…, with `existingPaths` the paths `leftOutPathsToCheck` found on disk: the
+  /// page itself never touches the disk.
+  func leftOut(folderID: Int64, existingPaths: Set<String>) -> LeftOutPageState? {
+    report(id: folderID).flatMap {
+      LeftOutPageState($0, ownFolders: backup.ownFolderPaths, pathExists: existingPaths.contains)
+    }
+  }
+
+  /// The paths What's Left Out… shows in Finder if they're on disk, to check off the main actor.
+  func leftOutPathsToCheck(folderID: Int64) -> Set<String> {
+    report(id: folderID).map {
+      LeftOutPageState.pathsToCheck($0, ownFolders: backup.ownFolderPaths)
+    } ?? []
+  }
+
   /// **Leave Out**: the file's path joins the folder's leave-outs, so the row clears and the next
   /// backup doesn't try it.
   func leaveOut(_ file: UnreadFile, folderID: Int64) async {

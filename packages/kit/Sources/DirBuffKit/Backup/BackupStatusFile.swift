@@ -240,8 +240,7 @@ extension BackupBuff {
         lastRunAt: record.lastRunAt, lastSuccessAt: record.lastSuccessAt,
         lastError: record.lastError, failingSince: record.failingSince,
         failedRunsInARow: record.failedRunsInARow,
-        skipped: try store.backupSkipped(folderID: wear.folderID), leftOut: [],
-        cloudOnlyCount: record.cloudOnlyCount)
+        skipped: try store.backupSkipped(folderID: wear.folderID), leftOut: [])
       return BackupStatusFile.Folder(
         path: folder.path, status: status,
         attempts: try store.backupAttempts(

@@ -270,6 +270,7 @@ public struct Store: Sendable {
     registerBackupOwnerMigrations(&migrator)
     registerBackupSnapshotMigrations(&migrator)
     registerUploadPauseMigrations(&migrator)
+    registerBackupWalkMigrations(&migrator)
     return migrator
   }
 

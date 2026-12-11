@@ -121,20 +121,8 @@ private struct UnreadFileRow: View {
 
   var body: some View {
     HStack(spacing: FilesColumns.spacing) {
-      VStack(alignment: .leading, spacing: 1) {
-        Text(file.name)
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1)
-          .truncationMode(.middle)
-        if !file.parent.isEmpty {
-          Text(file.parent)
-            .font(.subheadline)
-            .foregroundStyle(Palette.inkTertiary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      RelativePathLabel(name: file.name, parent: file.parent)
+        .frame(maxWidth: .infinity, alignment: .leading)
       Text(file.reason)
         .foregroundStyle(Palette.inkSecondary)
         .lineLimit(2)
