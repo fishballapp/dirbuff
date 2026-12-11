@@ -19,7 +19,7 @@ struct Exclusions: Equatable {
     isCancelled: () -> Bool = { false }
   ) -> Exclusions {
     let names = Set(
-      BackupDefaults.leftOutNames
+      BackupDefaults.leftOutNames + BackupDefaults.volumeMetadataNames
         + leftOut.compactMap { item in if case .name(let name) = item { name } else { nil } })
     let paths = Set(excludedPaths(folder: folder, leftOut: leftOut, home: home, own: own))
     let found = walk(folder, skippingNames: names, skippingPaths: paths, isCancelled: isCancelled)

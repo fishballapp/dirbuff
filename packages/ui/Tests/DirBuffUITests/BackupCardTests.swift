@@ -124,25 +124,37 @@ import Testing
 
 @Suite struct BackupCardLeftOut {
   private let everywhere =
-    "Left out everywhere: caches, what macOS keeps out of Time Machine, Finder's .DS_Store files, and what a build makes again (node_modules, .venv, .next, .turbo, .terraform, __pycache__)."
+    "Left out everywhere: caches, what macOS keeps out of Time Machine, Finder's .DS_Store files, macOS system folders, and what a build makes again (node_modules, .venv, .next, .turbo, .terraform, __pycache__)."
   private let library = "Library isn't backed up: it holds apps' own files and settings."
+  private let cache = ".cache isn't backed up: tools make it again."
   private let photos =
     "Photos library isn't backed up: DirBuff can't read it without Full Disk Access."
 
-  @Test func homeListsItsLibraryBinAndPhotosInTheSystemsWordForTheBin() {
+  @Test func homeListsItsLibraryBinCacheAndMediaLibrariesInTheSystemsWordForTheBin() {
     #expect(
       backupLeftOut(folder: home, home: home, binName: "Bin") == [
-        library, "The Bin isn't backed up: it holds deleted items.", photos, everywhere,
+        library, "The Bin isn't backed up: it holds deleted items.", cache,
+        "Photos, Music and TV libraries aren't backed up: DirBuff can't read them without Full Disk Access.",
+        everywhere,
       ])
     #expect(
       backupLeftOut(folder: home, home: home, binName: "Trash")[1]
         == "The Trash isn't backed up: it holds deleted items.")
   }
 
-  @Test func onlyAFolderHoldingThePhotosLibraryNamesIt() {
+  @Test func onlyAFolderHoldingAMediaLibraryNamesIt() {
     #expect(
       backupLeftOut(folder: "\(home)/Pictures", home: home, binName: "Bin") == [
         photos, everywhere,
+      ])
+    #expect(
+      backupLeftOut(folder: "\(home)/Music", home: home, binName: "Bin") == [
+        "Music library isn't backed up: DirBuff can't read it without Full Disk Access.",
+        everywhere,
+      ])
+    #expect(
+      backupLeftOut(folder: "\(home)/Movies", home: home, binName: "Bin") == [
+        "TV library isn't backed up: DirBuff can't read it without Full Disk Access.", everywhere,
       ])
     // A sibling sharing the name's start doesn't hold it.
     #expect(backupLeftOut(folder: "\(home)/Pictures2", home: home, binName: "Bin") == [everywhere])

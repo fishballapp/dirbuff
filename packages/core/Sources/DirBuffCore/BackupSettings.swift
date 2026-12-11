@@ -88,7 +88,12 @@ public enum BackupDefaults {
   public enum HomeExclusion: String, CaseIterable, Sendable, Equatable {
     case library = "Library"
     case bin = ".Trash"
+    /// Where command-line tools keep their caches (XDG's `~/.cache`).
+    case cache = ".cache"
+    /// The media libraries macOS keeps from an app without Full Disk Access.
     case photosLibrary = "Pictures/Photos Library.photoslibrary"
+    case musicLibrary = "Music/Music/Music Library.musiclibrary"
+    case tvLibrary = "Movies/TV/TV Library.tvlibrary"
 
     public func path(in home: String) -> String {
       BackupDefaults.joining(home, relativePath: rawValue)
@@ -98,6 +103,11 @@ public enum BackupDefaults {
   /// What a build or a tool makes again, left out by name anywhere in the folder.
   public static let leftOutNames = [
     "node_modules", ".venv", ".next", ".turbo", ".terraform", "__pycache__", ".DS_Store",
+  ]
+  /// What macOS keeps on a drive for itself (Spotlight's index, the event log, the drive's Bin,
+  /// documents' versions), left out by name anywhere in the folder like `leftOutNames`.
+  public static let volumeMetadataNames = [
+    ".Spotlight-V100", ".fseventsd", ".Trashes", ".DocumentRevisions-V100",
   ]
   /// The extended attribute macOS's apps set on what Time Machine must skip (a cache, a database
   /// that can be rebuilt); `tmutil addexclusion` sets it too.

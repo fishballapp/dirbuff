@@ -59,7 +59,8 @@ public struct UnreadFilesPage: View {
           "Each file says why the last backup couldn't read it. Leave out the ones you don't need; the rest are tried again at the next backup."
         )
         .foregroundStyle(Palette.inkSecondary)
-        .fixedSize(horizontal: false, vertical: true)
+        // Not `fixedSize`: measured at a narrow width as the page is pushed, a sentence that may
+        // not shrink grew the window's content far past the window, drawing it blank.
         .frame(maxWidth: 620, alignment: .leading)
         .padding(.horizontal, FilesColumns.leadingInset)
         .padding(.top, 16)

@@ -43,6 +43,7 @@ public enum DriveState: Sendable, Equatable {
       case .expensiveNetwork: self = .wifi
       case .lowPowerMode: self = .lowPowerMode
       case .lowBattery: self = .power
+      case .googleLimit(let until): self = .googleLimit(resumesAt: until)
       }
     }
   }

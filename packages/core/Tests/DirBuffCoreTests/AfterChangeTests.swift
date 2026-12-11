@@ -33,9 +33,11 @@ private func following(_ ids: Int64..., lastRun ago: TimeInterval = 2 * hour) ->
 
 private func step(
   _ timer: AfterChangeTimer, at now: Date, _ conditions: BackupConditions = .clear,
-  isAccountHeld: Bool = false
+  isAccountHeld: Bool = false, uploadsPausedUntil: Date? = nil
 ) -> AfterChangeStep {
-  timer.next(now: now, conditions: conditions, isAccountHeld: isAccountHeld, calendar: utc)
+  timer.next(
+    now: now, conditions: conditions, isAccountHeld: isAccountHeld,
+    uploadsPausedUntil: uploadsPausedUntil, calendar: utc)
 }
 
 @Suite struct AfterChange {
@@ -453,6 +455,54 @@ private func step(
       step(timer, at: noon, isAccountHeld: true)
         == .wait(until: noon.addingTimeInterval(hour), heldBy: nil))
     #expect(step(timer, at: noon) == .maintain)
+  }
+
+  // MARK: Google's daily upload limit
+
+  /// A run that met the limit is owed again at once, waits, told as Google's, until uploads may
+  /// go on, and runs the moment they may.
+  @Test func googlesDailyLimitHoldsAnOwedRunUntilItLiftsThenRunsIt() {
+    var timer = following(1)
+    timer.changed(1, at: noon)
+    let startedAt = noon.addingTimeInterval(5 * minute)
+    timer.began(1, at: startedAt)
+    timer.metUploadLimit(1, isPauseKept: true)
+    let resumesAt = noon.addingTimeInterval(30 * minute)
+    let later = noon.addingTimeInterval(10 * minute)
+
+    #expect(
+      step(timer, at: later, uploadsPausedUntil: resumesAt)
+        == .wait(until: resumesAt, heldBy: .googleLimit(until: resumesAt)))
+    #expect(
+      step(timer, at: resumesAt, uploadsPausedUntil: resumesAt)
+        == .run(folderID: 1, dueAt: noon.addingTimeInterval(-hour)))
+  }
+
+  /// With no pause kept, or one already over, nothing holds the run, so it is tried again an hour
+  /// after it began, as a failed run is, never straight away.
+  @Test(arguments: [nil, noon.addingTimeInterval(-minute)] as [Date?])
+  func googlesDailyLimitWithNoPauseKeptWaitsAsAFailedRunDoes(pausedUntil: Date?) {
+    var timer = following(1)
+    timer.changed(1, at: noon)
+    let startedAt = noon.addingTimeInterval(5 * minute)
+    timer.began(1, at: startedAt)
+    timer.metUploadLimit(1, isPauseKept: false)
+
+    #expect(timer.dueAt(1, now: startedAt) == startedAt.addingTimeInterval(hour))
+    #expect(
+      step(timer, at: startedAt.addingTimeInterval(minute), uploadsPausedUntil: pausedUntil)
+        == .wait(until: noon.addingTimeInterval(hour), heldBy: nil))
+  }
+
+  @Test func googlesDailyLimitLetsTheCheckGoOnAndYieldsToTheMacsOwnHold() {
+    var timer = following(1)
+    timer.changed(1, at: noon)
+    let resumesAt = noon.addingTimeInterval(3 * hour)
+    #expect(step(timer, at: noon.addingTimeInterval(hour), uploadsPausedUntil: resumesAt) == .check)
+    let offline = BackupConditions(network: .offline, isLowPowerMode: false, power: .mains)
+    #expect(
+      step(timer, at: noon.addingTimeInterval(10 * minute), offline, uploadsPausedUntil: resumesAt)
+        == .wait(until: noon.addingTimeInterval(hour), heldBy: .offline))
   }
 
   @Test func anAccountHoldDoesNotHideTheMacsOwn() {

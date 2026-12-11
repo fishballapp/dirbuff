@@ -182,6 +182,16 @@ private func row(
     #expect(waiting?.state.pillReason == nil)
   }
 
+  /// Google's daily upload limit holds the runs (`BackupHold.googleLimit`): the row waits, calm,
+  /// and says when uploads go on, not that backups are failing.
+  @Test func waitsForGooglesDailyLimitUntilItLifts() {
+    let resumesAt = now.addingTimeInterval(8_000)
+    let drive = DriveState.waiting(DriveState.Wait(.googleLimit(until: resumesAt)))
+    let waiting = row(backup(status: status(failedRuns: 0), drive: drive))
+    #expect(waiting?.status == "Waiting for Google until \(timeOfDay(resumesAt))")
+    #expect(waiting?.state.mark == .atRest)
+  }
+
   @Test func theAccountOutranksTheFoldersOwnRecord() {
     let skipped = [SkippedFile(path: "a", reason: "open")]
     #expect(

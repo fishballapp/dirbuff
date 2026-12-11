@@ -156,6 +156,77 @@ import Testing
       try mac.store.accountProblems().keys.sorted { $0.rawValue < $1.rawValue } == [.signedOut])
   }
 
+  // MARK: Google's daily upload limit
+
+  /// The limit is a wait, not a failure: the run records nothing against the folder, the pause
+  /// is kept until uploads may go on, and the backup goes on as usual once they may.
+  @Test func googlesDailyLimitPausesUploadsWithoutAFailedRun() async throws {
+    let (mac, folderID) = try await backedUpMac()
+    let before = try mac.record(folderID)
+    try mac.write("second", to: "docs/a.txt")
+    await drive.failCalls(to: "upload", with: .dailyUploadLimit)
+
+    let failure = await #expect(throws: BridgeFailure.self) { try await mac.run(folderID) }
+
+    guard case .uploadPaused(let until) = failure else {
+      Issue.record("Expected uploads to pause, got \(String(describing: failure))")
+      return
+    }
+    let after = try mac.record(folderID)
+    #expect(after.failedRunsInARow == 0)
+    #expect(after.lastError == nil)
+    #expect(after.failingSince == nil)
+    #expect(after.lastSnapshotID == before.lastSnapshotID)
+    #expect(try mac.store.accountProblems().isEmpty)
+    let paused = try #require(try mac.store.uploadsPausedUntil(now: until.addingTimeInterval(-60)))
+    #expect(abs(paused.timeIntervalSince(until)) < 0.01)
+    #expect(try mac.store.uploadsPausedUntil(now: until.addingTimeInterval(1)) == nil)
+
+    await drive.failCalls(to: "upload", with: nil)
+    try await mac.run(folderID)
+    #expect(try mac.record(folderID).lastSnapshotID != before.lastSnapshotID)
+  }
+
+  @Test func googlesDailyLimitAboutToLiftStillPausesAWhile() async throws {
+    let (mac, folderID) = try await backedUpMac()
+    // The day's uploads are a minute from leaving the window Google counts over.
+    try await mac.store.database.write { db in
+      try db.execute(
+        sql: "UPDATE driveUpload SET at = ?",
+        arguments: [Date().addingTimeInterval(-DriveBridge.uploadWindow + 60)])
+    }
+    try mac.write("second", to: "docs/a.txt")
+    await drive.failCalls(to: "upload", with: .dailyUploadLimit)
+    let startedAt = Date()
+
+    let failure = await #expect(throws: BridgeFailure.self) { try await mac.run(folderID) }
+
+    guard case .uploadPaused(let until) = failure else {
+      Issue.record("Expected uploads to pause, got \(String(describing: failure))")
+      return
+    }
+    #expect(until >= startedAt.addingTimeInterval(BackupBuff.minimumUploadPause))
+    let paused = try #require(try mac.store.uploadsPausedUntil(now: startedAt))
+    #expect(abs(paused.timeIntervalSince(until)) < 0.01)
+  }
+
+  @Test func startAgainOrSigningOutForgetsTheUploadPause() async throws {
+    let (mac, folderID) = try await backedUpMac()
+    try mac.write("second", to: "docs/a.txt")
+    await drive.failCalls(to: "upload", with: .dailyUploadLimit)
+    await #expect(throws: BridgeFailure.self) { try await mac.run(folderID) }
+    await drive.failCalls(to: "upload", with: nil)
+    let now = Date()
+    #expect(try mac.store.uploadsPausedUntil(now: now) != nil)
+
+    try mac.store.clearUploadsPause()
+    #expect(try mac.store.uploadsPausedUntil(now: now) == nil)
+
+    try mac.store.recordUploadsPaused(until: now.addingTimeInterval(3_600))
+    try await mac.backup.startAgain(confirmingHistoryIsLost: true)
+    #expect(try mac.store.uploadsPausedUntil(now: now) == nil)
+  }
+
   // MARK: Start Again
 
   @Test func startAgainNeedsTheCallerToConfirm() async throws {

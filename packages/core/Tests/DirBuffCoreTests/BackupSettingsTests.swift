@@ -7,11 +7,17 @@ import Testing
   @Test func homeExclusionsMatchOnlyFoldersStrictlyContainingEachTarget() {
     #expect(
       BackupDefaults.homeExclusions(inside: sampleHome, home: sampleHome).map(\.kind) == [
-        .library, .bin, .photosLibrary,
+        .library, .bin, .cache, .photosLibrary, .musicLibrary, .tvLibrary,
       ])
     #expect(
       BackupDefaults.homeExclusions(inside: "\(sampleHome)/Pictures", home: sampleHome).map(\.kind)
         == [.photosLibrary])
+    #expect(
+      BackupDefaults.homeExclusions(inside: "\(sampleHome)/Music", home: sampleHome).map(\.path)
+        == ["\(sampleHome)/Music/Music/Music Library.musiclibrary"])
+    #expect(
+      BackupDefaults.homeExclusions(inside: "\(sampleHome)/Movies/TV", home: sampleHome).map(
+        \.path) == ["\(sampleHome)/Movies/TV/TV Library.tvlibrary"])
     #expect(
       BackupDefaults.homeExclusions(inside: "\(sampleHome)/Pictures2", home: sampleHome).isEmpty)
     #expect(
@@ -24,7 +30,7 @@ import Testing
       BackupDefaults.homeExclusions(inside: "\(sampleHome)/Documents", home: sampleHome).isEmpty)
     #expect(
       BackupDefaults.homeExclusions(inside: "/", home: sampleHome).map(\.kind) == [
-        .library, .bin, .photosLibrary,
+        .library, .bin, .cache, .photosLibrary, .musicLibrary, .tvLibrary,
       ])
   }
 

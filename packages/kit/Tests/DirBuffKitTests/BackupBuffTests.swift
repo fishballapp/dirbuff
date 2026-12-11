@@ -98,27 +98,53 @@ import os
       ])
   }
 
-  /// macOS keeps the Photos library and the Bin from an app without Full Disk Access: read, they
-  /// would fail every backup of Home.
-  @Test func homeLeavesOutItsLibraryBinAndPhotosLibraryEvenUnreadable() async throws {
+  /// macOS keeps the media libraries and the Bin from an app without Full Disk Access: read,
+  /// they would fail every backup of Home. `.cache` is tools' caches, made again.
+  @Test func homeLeavesOutItsLibraryBinCacheAndMediaLibrariesEvenUnreadable() async throws {
     let folderID = try fixture.addWearing("home")
     for path in [
-      "keep.txt", "Library/Preferences/p.plist", ".Trash/old.txt",
+      "keep.txt", "Library/Preferences/p.plist", ".Trash/old.txt", ".cache/pip/wheel.whl",
       "Pictures/Photos Library.photoslibrary/database/Photos.sqlite", "Pictures/kept.jpg",
       "Pictures2/Photos Library.photoslibrary/kept.jpg",
+      "Music/Music/Music Library.musiclibrary/Library.musicdb", "Music/Music/Media/song.m4a",
+      "Movies/TV/TV Library.tvlibrary/Library.tvdb", "Movies/clip.mov", "code/.cache/kept.txt",
     ] {
       try scratch.file("home/" + path)
     }
     try lock(
       try scratch.file("home/.Trash/locked.txt"),
-      try scratch.file("home/Pictures/Photos Library.photoslibrary/locked.txt"))
+      try scratch.file("home/Pictures/Photos Library.photoslibrary/locked.txt"),
+      try scratch.file("home/Music/Music/Music Library.musiclibrary/locked.txt"),
+      try scratch.file("home/Movies/TV/TV Library.tvlibrary/locked.txt"))
 
     let summary = try await fixture.run(folderID)
 
     #expect(summary.failures == 0)
     #expect(
       try contents(of: try await fixture.restoredLatest(folderID)).keys.sorted() == [
-        "Pictures/kept.jpg", "Pictures2/Photos Library.photoslibrary/kept.jpg", "keep.txt",
+        "Movies/clip.mov", "Music/Music/Media/song.m4a", "Pictures/kept.jpg",
+        "Pictures2/Photos Library.photoslibrary/kept.jpg", "code/.cache/kept.txt", "keep.txt",
+      ])
+  }
+
+  /// What macOS keeps on a drive for itself is left out at the top of the folder and below it,
+  /// and only under its exact name.
+  @Test func macOSVolumeFoldersAreLeftOutAtAnyDepth() async throws {
+    let folderID = try fixture.addWearing("drive")
+    for path in [
+      "keep.txt", ".Spotlight-V100/Store-V2/store.db", ".fseventsd/0000000000000001",
+      ".Trashes/501/old.txt", ".DocumentRevisions-V100/db-V1/db.sqlite",
+      "Backups/old disk/.Spotlight-V100/store.db", "Backups/old disk/kept.txt",
+      ".Spotlight-V100-notes/kept.txt",
+    ] {
+      try scratch.file("drive/" + path)
+    }
+
+    try await fixture.run(folderID)
+
+    #expect(
+      try contents(of: try await fixture.restoredLatest(folderID)).keys.sorted() == [
+        ".Spotlight-V100-notes/kept.txt", "Backups/old disk/kept.txt", "keep.txt",
       ])
   }
 
@@ -184,6 +210,27 @@ import os
     #expect(try await fixture.run(folderID).failures == 0)
   }
 
+  /// restic reports a folder it can't open twice, once as it scans and once as it saves: it is
+  /// one skipped item on Show Files, the card, History and the status file alike.
+  @Test func aFolderThatCouldNotBeReadIsSkippedOnce() async throws {
+    let folderID = try fixture.addWearing("docs")
+    try scratch.file("docs/readable.txt")
+    let locked = try scratch.file("docs/private/locked.txt").deletingLastPathComponent()
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+    }
+    try #require(!FileManager.default.isReadableFile(atPath: locked.path), "Running as root")
+    let runID = try fixture.store.beginRun(of: .backup, at: fixtureNow)
+
+    let summary = try await fixture.run(folderID, runID: runID)
+
+    #expect(summary.failures == 1)
+    #expect(try fixture.store.backupSkipped(folderID: folderID).map(\.path) == ["private"])
+    #expect(try fixture.record(folderID).skippedCount == 1)
+    #expect(try fixture.store.backupRuns(runID: runID).map(\.skippedCount) == [1])
+  }
+
   /// Makes `files` unreadable, as macOS makes what an app may not read.
   private func lock(_ files: URL...) throws {
     for file in files {
@@ -202,7 +249,9 @@ import os
 
     #expect(
       paths == [
-        home + "/Library", home + "/.Trash", home + "/Pictures/Photos Library.photoslibrary",
+        home + "/Library", home + "/.Trash", home + "/.cache",
+        home + "/Pictures/Photos Library.photoslibrary",
+        home + "/Music/Music/Music Library.musiclibrary", home + "/Movies/TV/TV Library.tvlibrary",
         home + "/Projects/old",
       ])
   }
