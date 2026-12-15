@@ -1,4 +1,5 @@
 import AppKit
+import DirBuffCLIService
 import DirBuffCore
 import DirBuffKit
 import DirBuffUI
@@ -100,6 +101,9 @@ final class AfterChangeDriver {
   private var relaunchFallbackTimer: Timer?
   private var sleepAssertion: SleepAssertion?
   private var idleCallbacks: [@MainActor () -> Void] = []
+  /// Active CLI restic jobs (restores, checks, browse, key changes) tracked so Sparkle's Install
+  /// and Relaunch stops and drains them cleanly alongside scheduled restic work.
+  private var externalResticJobs: [UUID: @Sendable () -> Void] = [:]
   private let onHoldChange: @MainActor (BackupHold?) -> Void
   private(set) var hold: BackupHold?
   /// Told the folders resuming a backup an update stopped, whenever they change.
@@ -162,9 +166,21 @@ final class AfterChangeDriver {
   /// True while the driver runs restic or is paused for another restic operation (like a key
   /// change), so Sparkle waits to relaunch until neither is running. A pause for an update isn't
   /// counted: it is what the relaunch waits on the others for.
-  private var isBusy: Bool { isRunningRestic || pauseCount > 0 }
+  private var isBusy: Bool { isRunningRestic || pauseCount > 0 || !externalResticJobs.isEmpty }
   /// Told when `resticJob` changes, for the backup page to say what it waits for.
   var onResticJob: @MainActor (BackupBusy?) -> Void = { _ in }
+
+  func beginExternalResticJob(cancel: @escaping @Sendable () -> Void) -> UUID? {
+    guard !isPausedForUpdate else { return nil }
+    let id = UUID()
+    externalResticJobs[id] = cancel
+    return id
+  }
+
+  func endExternalResticJob(_ id: UUID) {
+    externalResticJobs.removeValue(forKey: id)
+    flushIdleCallbacks()
+  }
 
   private func flushIdleCallbacks() {
     guard !isBusy, !idleCallbacks.isEmpty else { return }
@@ -272,17 +288,46 @@ final class AfterChangeDriver {
     evaluate()
   }
 
-  /// `dirbuff://back-up-now`: every folder wearing Backup is owed a run now. It waits for the
-  /// Mac's conditions like any run, and does nothing while a backup runs, with the licence shut,
-  /// or with no folder followed (signed out).
-  func backUpNow() {
-    guard work.isAllowed, !isRunningRestic, !isPausedForUpdate else { return }
+  /// `dirbuff://back-up-now` and `dirbuff backup now`: every folder wearing Backup is owed a run
+  /// now. Returns the exact disposition so the CLI can report whether a backup started, queued,
+  /// was already running, is held by conditions/account, or was blocked by licence/update.
+  @discardableResult
+  func backUpNow() -> CLIBackupTriggerDisposition {
+    guard work.isAllowed else {
+      return .blocked(reason: "DirBuff's trial or licence does not allow Backup runs.")
+    }
+    guard !isPausedForUpdate else {
+      return .blocked(reason: "DirBuff is preparing to relaunch for an update.")
+    }
+    if let job = resticJob {
+      let label: String =
+        switch job {
+        case .backup: "backup"
+        case .check: "check"
+        case .upkeep: "upkeep"
+        }
+      return .alreadyRunning(job: label)
+    }
+    if work.isAccountHeld {
+      return .held(reason: "Google Drive account needs attention before backups can run.")
+    }
+    if pauseCount > 0 {
+      return .queued(
+        reason: "Backup scheduler is paused while a backup password change is in progress.")
+    }
     guard timer.followsAny else {
       backUpNowAskedAt = now()
-      return
+      return .queued(
+        reason:
+          "No Backup folder is currently followed (sign in to Google or wait for initial refresh)."
+      )
     }
     timer.owedNow()
     evaluate()
+    if let hold {
+      return .held(reason: hold.reason)
+    }
+    return .started(folderCount: streams.count)
   }
 
   /// `dirbuff://check-now`: the weekly check runs once nothing else does. A check or a backup
@@ -322,9 +367,15 @@ final class AfterChangeDriver {
     }()
     switch updateRelaunch.begin(running: running, isChangingKey: pauseCount > 0) {
     case .relaunchNow:
+      if !externalResticJobs.isEmpty {
+        for cancel in externalResticJobs.values { cancel() }
+        idleCallbacks.append(relaunch)
+        return true
+      }
       armRelaunchFallback()
       return false
     case .relaunchWhenIdle(let stopping):
+      for cancel in externalResticJobs.values { cancel() }
       switch stopping {
       case .backup(let folderID):
         memory.pausedForUpdate[folderID] = now()

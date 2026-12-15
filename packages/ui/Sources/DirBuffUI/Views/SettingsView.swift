@@ -5,6 +5,7 @@ public struct SettingsView: View {
   public var state: SettingsState
   public var onToggleOpenAtLogin: (Bool) -> Void
   public var onToggleShowInMenuBar: (Bool) -> Void
+  public var onToggleCLIAccess: (Bool) -> Void
   public var onToggleGetDevBuilds: (Bool) -> Void
   public var onCheckForUpdates: () -> Void
   public var onOpenLoginItemsSettings: () -> Void
@@ -16,6 +17,7 @@ public struct SettingsView: View {
     state: SettingsState,
     onToggleOpenAtLogin: @escaping (Bool) -> Void = { _ in },
     onToggleShowInMenuBar: @escaping (Bool) -> Void = { _ in },
+    onToggleCLIAccess: @escaping (Bool) -> Void = { _ in },
     onToggleGetDevBuilds: @escaping (Bool) -> Void = { _ in },
     onCheckForUpdates: @escaping () -> Void = {},
     onOpenLoginItemsSettings: @escaping () -> Void = {},
@@ -26,6 +28,7 @@ public struct SettingsView: View {
     self.state = state
     self.onToggleOpenAtLogin = onToggleOpenAtLogin
     self.onToggleShowInMenuBar = onToggleShowInMenuBar
+    self.onToggleCLIAccess = onToggleCLIAccess
     self.onToggleGetDevBuilds = onToggleGetDevBuilds
     self.onCheckForUpdates = onCheckForUpdates
     self.onOpenLoginItemsSettings = onOpenLoginItemsSettings
@@ -66,6 +69,17 @@ public struct SettingsView: View {
       Section {
         LabeledContent("Finder extension, login and notifications") {
           Button("Set Up…", action: onOpenSetup)
+        }
+
+        Toggle(
+          isOn: Binding(get: { state.isCLIAccessEnabled }, set: { onToggleCLIAccess($0) })
+        ) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Allow command-line access")
+            Text("Let coding agents and scripts control DirBuff")
+              .font(.subheadline)
+              .foregroundStyle(Palette.inkTertiary)
+          }
         }
       }
 

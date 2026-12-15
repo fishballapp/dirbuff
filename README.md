@@ -47,6 +47,20 @@ the commands, and [dirbuff.fsh.ba/restore](https://dirbuff.fsh.ba/restore) shows
 - The bundled restic is built from source in the release job; the app's Swift code does the Google
   sign-in and every Drive call, and restic reaches Drive through a local bridge.
 
+## Agent CLI
+
+DirBuff bundles a JSON-only command-line interface designed for coding agents helping set up and
+manage DirBuff:
+
+```sh
+/Applications/DirBuff.app/Contents/Helpers/dirbuff guide
+/Applications/DirBuff.app/Contents/Helpers/dirbuff schema
+```
+
+- Turn on **Allow command-line access** in DirBuff **Settings** first (off by default; `dirbuff access request` opens Settings to the toggle).
+- Install an optional `~/.local/bin/dirbuff` symlink with `dirbuff cli install`.
+- Every command emits structured JSON on stdout and typed JSON errors on stderr, supports `--input-file <path|->`, uses stateless `--confirm <token>` tokens for consequential changes, runs long restic/Drive operations as queryable jobs (`job get`, `job wait`, `job cancel`), and accepts secrets only via `--password-stdin` / `--password-file` or `--key-stdin` / `--key-file`.
+
 ## How it is built
 
 Every capability runs the same pipeline: **snapshot** the folder → **plan** what clears → **preview**
@@ -57,7 +71,8 @@ Every capability runs the same pipeline: **snapshot** the folder → **plan** wh
 | `packages/core` | `DirBuffCore`: the rules and the plan. Pure, no file access |
 | `packages/kit` | `DirBuffKit`: the inventory, the SQLite store ([GRDB](https://github.com/groue/GRDB.swift)), the engine, licence checks |
 | `packages/ui` | `DirBuffUI`: the SwiftUI views and the state they show |
-| `apps/mac` | The app, its Finder extension, and the release tooling |
+| `packages/cli` | `DirBuffCLICore`, `DirBuffCLIService`, and the bundled `dirbuff` agent CLI |
+| `apps/mac` | The app, its Finder extension, bundled CLI, and the release tooling |
 
 Swift 6, SwiftUI, macOS 14 or later, [Sparkle](https://sparkle-project.org) for updates.
 
@@ -72,6 +87,7 @@ Needs macOS 14 or later, Xcode 26, [XcodeGen](https://github.com/yonaskolb/Xcode
 swift test --package-path packages/core
 swift test --package-path packages/kit
 swift test --package-path packages/ui
+swift test --package-path packages/cli
 
 cd apps/mac
 xcodegen generate

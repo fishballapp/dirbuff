@@ -2,7 +2,7 @@ import Foundation
 
 /// The day a version came out, in UTC: whole days, so a release and the licence check it is
 /// compared with don't depend on the time of day or the Mac's time zone.
-public struct ReleaseDay: Sendable, Equatable, Comparable {
+public struct ReleaseDay: Sendable, Equatable, Comparable, CustomStringConvertible {
   private static let calendar = {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = .gmt
@@ -30,4 +30,10 @@ public struct ReleaseDay: Sendable, Equatable, Comparable {
   }
 
   public static func < (lhs: ReleaseDay, rhs: ReleaseDay) -> Bool { lhs.days < rhs.days }
+
+  public var description: String {
+    let date = Date(timeIntervalSince1970: Double(days) * 86_400)
+    let comps = Self.calendar.dateComponents([.year, .month, .day], from: date)
+    return String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+  }
 }

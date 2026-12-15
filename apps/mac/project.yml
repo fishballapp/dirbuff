@@ -16,6 +16,8 @@ settings:
     CURRENT_PROJECT_VERSION: "2132"
 
 packages:
+  DirBuffCLI:
+    path: ../../packages/cli
   DirBuffUI:
     path: ../../packages/ui
   DirBuffKit:
@@ -27,6 +29,22 @@ packages:
     from: 2.10.1
 
 targets:
+  DirBuffCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: ../../packages/cli/Sources/dirbuff/main.swift
+    dependencies:
+      - package: DirBuffCLI
+        product: DirBuffCLICore
+    settings:
+      base:
+        PRODUCT_NAME: dirbuff
+        PRODUCT_MODULE_NAME: DirBuffCLITool
+        PRODUCT_BUNDLE_IDENTIFIER: app.fishball.dirbuff.cli
+        SKIP_INSTALL: YES
+        ENABLE_HARDENED_RUNTIME: YES
+
   DirBuffFinder:
     type: app-extension
     platform: macOS
@@ -54,6 +72,12 @@ targets:
     dependencies:
       - target: DirBuffFinder
         embed: true
+      - target: DirBuffCLI
+        embed: false
+      - package: DirBuffCLI
+        product: DirBuffCLICore
+      - package: DirBuffCLI
+        product: DirBuffCLIService
       - package: DirBuffUI
       - package: DirBuffKit
       - package: DirBuffCore
@@ -103,6 +127,27 @@ targets:
             codesign --force --options runtime --timestamp ${OTHER_CODE_SIGN_FLAGS:-} \
               --identifier app.fishball.dirbuff.restic \
               --sign "$EXPANDED_CODE_SIGN_IDENTITY" "$helpers/restic"
+          fi
+      # The bundled agent-first CLI goes into Contents/Helpers/dirbuff with its own hardened-runtime
+      # signature. Keeping it out of Contents/MacOS avoids case-insensitive APFS collisions with the
+      # DirBuff app binary, and SKIP_INSTALL=YES on DirBuffCLI keeps xcodebuild -exportArchive clean.
+      - name: Embed dirbuff CLI
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          cli="${BUILT_PRODUCTS_DIR}/dirbuff"
+          if [[ ! -x "$cli" ]]; then
+            echo "error: dirbuff CLI binary not found at $cli" >&2
+            exit 1
+          fi
+          helpers="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+          mkdir -p "$helpers"
+          cp "$cli" "$helpers/dirbuff"
+          chmod 755 "$helpers/dirbuff"
+          if [[ "${CODE_SIGNING_ALLOWED}" == YES && -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
+            codesign --force --options runtime --timestamp ${OTHER_CODE_SIGN_FLAGS:-} \
+              --identifier app.fishball.dirbuff.cli \
+              --sign "$EXPANDED_CODE_SIGN_IDENTITY" "$helpers/dirbuff"
           fi
       # The day this version came out: release.sh passes DIRBUFF_RELEASE_DATE; any
       # other build is dated the day it is built, in UTC like the appcast's dates.

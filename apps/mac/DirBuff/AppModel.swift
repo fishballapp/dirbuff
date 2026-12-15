@@ -15,6 +15,7 @@ private let logger = Logger(subsystem: "app.fishball.dirbuff", category: "app")
 @MainActor
 final class AppModel {
   static let showInMenuBarKey = "showInMenuBar"
+  static let allowCommandLineAccessKey = "allowCommandLineAccess"
   static let protectedFolderExplanation =
     "DirBuff doesn't clear your home folder, Library, system folders or the top of a disk. Choose a folder inside one, such as Downloads."
 
@@ -57,6 +58,8 @@ final class AppModel {
   var passwordRemovalProgress: BackupPasswordProgress?
   /// A change of the backup's key is under way: no backup starts until it's done.
   @ObservationIgnored var isBackupPausedForPasswordChange = false
+  @ObservationIgnored var isCLIPasswordRemovalRunning = false
+  @ObservationIgnored var googleAccountReadTask: Task<Void, Never>?
   @ObservationIgnored var isConfirmingPasswordRemoval = false
   @ObservationIgnored var passwordChangeTask: Task<Void, any Error>?
   var backupAttempts: [Int64: [BackupAttempt]] = [:]
@@ -96,15 +99,21 @@ final class AppModel {
   @ObservationIgnored var showSettings: () -> Void = {}
   /// Opens the main window at a place, or where it was left.
   @ObservationIgnored var showMain: (MainNavigation?) -> Void = { _ in }
+  /// Fired when the user turns off "Allow command-line access" in Settings so active CLI jobs stop.
+  @ObservationIgnored var onCLIAccessRevoked: @MainActor () -> Void = {}
+  /// Readiness latch flipped once the first `refresh()` finishes so CLI calls never read an empty
+  /// initial `reports` array before folders load.
+  @ObservationIgnored private var isInitialRefreshComplete = false
+  @ObservationIgnored private var readinessWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
   /// Why Backup's owed runs are waiting, if they are.
   private(set) var backupHold: BackupHold?
-  private let polar: PolarLicensing
-  private let polarSettings: PolarSettings
-  private let machine: String
-  private let releaseDay: ReleaseDay
+  let polar: PolarLicensing
+  let polarSettings: PolarSettings
+  let machine: String
+  let releaseDay: ReleaseDay
   private(set) var scheduler: BuffScheduler?
 
-  init() {
+  init(isBackground: Bool = false) {
     do {
       let directory = URL.applicationSupportDirectory.appendingPathComponent("DirBuff")
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -119,7 +128,7 @@ final class AppModel {
       machine = try Machine.id()
       releaseDay = try BuildInfo.releaseDay()
     } catch {
-      Self.quit(because: error)
+      Self.quit(because: error, isBackground: isBackground)
     }
     polar = PolarLicensing(api: polarSettings.api, organizationID: polarSettings.organizationID)
     // This process is the only one that can have a run open, so any found now was cut short by a
@@ -137,15 +146,49 @@ final class AppModel {
     case backupIsNotAfterChange
   }
 
-  private static func quit(because error: any Error) -> Never {
+  private static func quit(because error: any Error, isBackground: Bool = false) -> Never {
     logger.fault("Couldn't start: \(error.localizedDescription, privacy: .public)")
-    let alert = NSAlert()
-    alert.alertStyle = .critical
-    alert.messageText = "DirBuff can't start"
-    alert.informativeText = error.localizedDescription
-    alert.addButton(withTitle: "Quit")
-    alert.runModal()
+    if !isBackground {
+      let alert = NSAlert()
+      alert.alertStyle = .critical
+      alert.messageText = "DirBuff can't start"
+      alert.informativeText = error.localizedDescription
+      alert.addButton(withTitle: "Quit")
+      alert.runModal()
+    }
     exit(1)
+  }
+
+  /// Waits until the initial local folder refresh completes so CLI calls never observe an empty
+  /// startup state. Returns false if `timeoutSeconds` elapses first.
+  func waitUntilReady(timeoutSeconds: Double) async -> Bool {
+    if isInitialRefreshComplete { return true }
+    let waiterID = UUID()
+    let clamped = max(0.05, timeoutSeconds)
+    return await withCheckedContinuation { continuation in
+      if isInitialRefreshComplete {
+        continuation.resume(returning: true)
+        return
+      }
+      readinessWaiters[waiterID] = continuation
+      Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .seconds(clamped))
+        guard let self, let pending = self.readinessWaiters.removeValue(forKey: waiterID) else {
+          return
+        }
+        pending.resume(returning: false)
+      }
+    }
+  }
+
+  private func markInitialRefreshComplete() {
+    guard !isInitialRefreshComplete else { return }
+    isInitialRefreshComplete = true
+    let waiters = readinessWaiters
+    readinessWaiters = [:]
+    for continuation in waiters.values {
+      continuation.resume(returning: true)
+    }
   }
 
   /// Read afresh each time: the trial's days pass without the record changing.
@@ -456,6 +499,7 @@ final class AppModel {
     case .folderInBin:
       "That folder is in the \(SystemBin.name). Take it out to turn its buffs back on."
     case .folderMissing: "DirBuff can't find that folder. It may have been deleted or moved."
+    case .notADirectory: "Choose a plain folder, not a file or an app bundle."
     }
   }
 
@@ -571,6 +615,53 @@ final class AppModel {
     await settleLicence(now: Date())
   }
 
+  /// Non-interactive licence activation for the CLI (throws instead of showing an alert).
+  func activateWithoutPrompt(key: String) async throws {
+    let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    let activationID = try await polar.activate(key: key, label: Machine.name, machine: machine)
+    let record = LicenceRecord(
+      trialStartedAt: licenceRecord.trialStartedAt, key: key, activationID: activationID,
+      lastCheckedAt: Date())
+    try engine.store.save(record)
+    licenceRecord = record
+    if licence.mayClean {
+      UserDefaults.standard.removeObject(forKey: Self.licenceEndNotifiedKey)
+    }
+  }
+
+  /// Non-interactive licence deactivation for the CLI (caller already confirmed).
+  func deactivateWithoutPrompt() async throws {
+    guard let key = licenceRecord.key, let activationID = licenceRecord.activationID else { return }
+    let unlicensed = LicenceRecord(trialStartedAt: licenceRecord.trialStartedAt)
+    try await polar.deactivate(key: key, activationID: activationID)
+    try engine.store.save(unlicensed)
+    licenceRecord = unlicensed
+    await settleLicence(now: Date())
+  }
+
+  /// Non-interactive licence check for the CLI (throws on store save error instead of showing an alert).
+  func checkLicenceWithoutPrompt() async throws {
+    if let key = licenceRecord.key, let activationID = licenceRecord.activationID {
+      let now = Date()
+      let verdict: PolarLicensing.Verdict?
+      do {
+        verdict = try await polar.validate(
+          key: key, activationID: activationID, machine: machine)
+      } catch {
+        logger.info("Couldn't check the licence: \(error.localizedDescription, privacy: .public)")
+        verdict = nil
+      }
+      if let verdict, licenceRecord.activationID == activationID {
+        switch verdict {
+        case .granted: licenceRecord.lastCheckedAt = now
+        case .ended: licenceRecord.hasEnded = true
+        }
+        try engine.store.save(licenceRecord)
+      }
+    }
+    await settleLicence(now: Date())
+  }
+
   func checkLicenceNow() async {
     await checkLicence(now: Date())
     await settleLicence(now: Date())
@@ -645,7 +736,12 @@ final class AppModel {
 
   /// The model lives as long as the app, so the observers below hold it strongly.
   private func startScheduler() {
-    Task { await settleLicence(now: Date()) }
+    Task {
+      // Load local folders before asking Polar so startup status is ready even on a slow network.
+      await refresh()
+      markInitialRefreshComplete()
+      await settleLicence(now: Date())
+    }
     Task { await writeBackupStatus() }
     BackupPageModel.clearQuickLookLeftovers()
     guard

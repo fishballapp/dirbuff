@@ -118,6 +118,7 @@ import os
     for path in [
       "keep.txt", "Library/Preferences/p.plist", ".Trash/old.txt", ".cache/pip/wheel.whl",
       "Pictures/Photos Library.photoslibrary/database/Photos.sqlite", "Pictures/kept.jpg",
+      "Pictures/Photo Booth Library/Pictures/snap.jpg",
       "Pictures2/Photos Library.photoslibrary/kept.jpg",
       "Music/Music/Music Library.musiclibrary/Library.musicdb", "Music/Music/Media/song.m4a",
       "Movies/TV/TV Library.tvlibrary/Library.tvdb", "Movies/clip.mov", "code/.cache/kept.txt",
@@ -127,6 +128,7 @@ import os
     try lock(
       try scratch.file("home/.Trash/locked.txt"),
       try scratch.file("home/Pictures/Photos Library.photoslibrary/locked.txt"),
+      try scratch.file("home/Pictures/Photo Booth Library/locked.txt"),
       try scratch.file("home/Music/Music/Music Library.musiclibrary/locked.txt"),
       try scratch.file("home/Movies/TV/TV Library.tvlibrary/locked.txt"))
 
@@ -165,7 +167,9 @@ import os
     let folderID = try fixture.addWearing("home/Pictures")
     try scratch.file("home/Pictures/kept.jpg")
     try scratch.file("home/Pictures/Photos Library.photoslibrary/originals/a.heic")
-    try lock(try scratch.file("home/Pictures/Photos Library.photoslibrary/locked.txt"))
+    try lock(
+      try scratch.file("home/Pictures/Photos Library.photoslibrary/locked.txt"),
+      try scratch.file("home/Pictures/Photo Booth Library/locked.txt"))
 
     let summary = try await fixture.run(folderID)
 
@@ -264,6 +268,7 @@ import os
       paths == [
         home + "/Library", home + "/.Trash", home + "/.cache",
         home + "/Pictures/Photos Library.photoslibrary",
+        home + "/Pictures/Photo Booth Library",
         home + "/Music/Music/Music Library.musiclibrary", home + "/Movies/TV/TV Library.tvlibrary",
         home + "/Projects/old",
       ])

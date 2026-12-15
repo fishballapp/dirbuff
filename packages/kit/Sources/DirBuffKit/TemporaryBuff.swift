@@ -50,9 +50,47 @@ public struct TemporaryBuff: BuffModule {
     try store.putOnTemporary(folderID: folderID, settings: defaultSettings, now: now)
   }
 
+  /// Puts Temporary on with explicit `settings` in one write, before any refresh or clean-up runs.
+  public func putOn(
+    folderID: Int64, settings: TemporarySettings, replacingSettings: Bool = true, now: Date = Date()
+  ) throws {
+    if let refusal = refusal(for: try engine.locate(folderID: folderID).url) { throw refusal }
+    try store.putOnTemporary(
+      folderID: folderID, settings: settings, replacingSettings: replacingSettings, now: now)
+  }
+
   /// Choosing Empty on restart counts from `now`, as putting Temporary on does.
   public func save(_ settings: TemporarySettings, folderID: Int64, now: Date = Date()) throws {
-    try store.saveTemporarySettings(settings, folderID: folderID, now: now)
+    _ = try store.saveTemporarySettings(settings, folderID: folderID, now: now)
+  }
+
+  /// Previews what `settings` would clear at `url` at `now`, without requiring the folder to be
+  /// added or wearing Temporary yet.
+  public func preview(
+    at url: URL, settings: TemporarySettings, lastRunAt: Date? = nil, now: Date = Date()
+  ) throws -> TemporaryStatus {
+    let resolved = try Engine.validatedFolderURL(url)
+    let capacity = try System.capacity(of: resolved)
+    let snapshot = FolderSnapshot(
+      wearsTemporary: true,
+      isProtectedRoot: System.isProtected(resolved),
+      items: try Inventory.items(in: resolved)
+    )
+    let conditions = RunConditions(
+      now: now,
+      availableCapacity: capacity.available,
+      totalCapacity: capacity.total,
+      bootTime: try System.bootTime(),
+      lastRunAt: lastRunAt ?? now
+    )
+    return TemporaryStatus(
+      url: resolved,
+      wearsTemporary: true,
+      isProtectedRoot: snapshot.isProtectedRoot,
+      items: snapshot.items,
+      dueNow: plan(snapshot, settings: settings, conditions: conditions),
+      upcoming: upcoming(snapshot, settings: settings)
+    )
   }
 
   public func takeOff(folderID: Int64) throws {

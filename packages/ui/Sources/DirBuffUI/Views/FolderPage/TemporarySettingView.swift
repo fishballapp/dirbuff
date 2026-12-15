@@ -208,8 +208,8 @@ private enum Amount: Identifiable {
 
   var range: ClosedRange<Int> {
     switch self {
-    case .age: 1...3650
-    case .size: 1...100_000
+    case .age: TemporarySettings.ageDaysRange
+    case .size: TemporarySettings.sizeLimitGigabytesRange
     }
   }
 }

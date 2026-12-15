@@ -6,6 +6,7 @@ public struct SettingsState: Sendable, Equatable {
   public var openAtLogin: Bool
   public var openAtLoginRequiresApproval: Bool
   public var showInMenuBar: Bool
+  public var isCLIAccessEnabled: Bool
   public var shouldGetDevBuilds: Bool
   /// The version and build running, as `0.1.3 (2126)`.
   public var version: String
@@ -24,6 +25,7 @@ public struct SettingsState: Sendable, Equatable {
     openAtLogin: Bool = false,
     openAtLoginRequiresApproval: Bool = false,
     showInMenuBar: Bool = true,
+    isCLIAccessEnabled: Bool = false,
     shouldGetDevBuilds: Bool = false,
     version: String,
     canCheckForUpdates: Bool = true,
@@ -34,6 +36,7 @@ public struct SettingsState: Sendable, Equatable {
     self.openAtLogin = openAtLogin
     self.openAtLoginRequiresApproval = openAtLoginRequiresApproval
     self.showInMenuBar = showInMenuBar
+    self.isCLIAccessEnabled = isCLIAccessEnabled
     self.shouldGetDevBuilds = shouldGetDevBuilds
     self.version = version
     self.canCheckForUpdates = canCheckForUpdates

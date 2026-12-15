@@ -156,16 +156,43 @@ extension Store {
     }
   }
 
-  /// Puts Backup on with `settings` and a new series, or, on a folder that wears it already,
-  /// keeps both and lifts a licence pause.
-  func putOnBackup(folderID: Int64, settings: BackupSettings, now: Date) throws {
-    try database.write {
-      try $0.execute(
+  /// Puts Backup on with `settings` and optional initial `leftOut` items in one atomic write, so
+  /// a watcher reload never starts uploading excluded files. On a folder that wears it already,
+  /// keeps its series, lifts a licence pause, optionally updates history and merges `leftOut`.
+  func putOnBackup(
+    folderID: Int64, settings: BackupSettings, leftOut: [LeaveOut] = [],
+    updatingHistory: Bool = false, now: Date
+  ) throws {
+    try database.write { db in
+      let conflictClause =
+        updatingHistory
+        ? "pausedByLicence = 0, history = excluded.history"
+        : "pausedByLicence = 0"
+      try db.execute(
         sql: """
           INSERT INTO backup (folderID, tag, history, lastRunAt) VALUES (?, ?, ?, ?)
-          ON CONFLICT (folderID) DO UPDATE SET pausedByLicence = 0
+          ON CONFLICT (folderID) DO UPDATE SET \(conflictClause)
           """,
         arguments: [folderID, UUID().uuidString.lowercased(), settings.history.rawValue, now])
+      for item in leftOut {
+        let (kind, value) = Self.columns(item)
+        try db.execute(
+          sql: """
+            INSERT INTO backupLeftOut (folderID, kind, value)
+            VALUES (?, ?, ?)
+            ON CONFLICT DO NOTHING
+            """,
+          arguments: [folderID, kind, value])
+      }
+      if !leftOut.isEmpty {
+        let skipped = try String.fetchAll(
+          db, sql: "SELECT path FROM backupSkipped WHERE folderID = ?", arguments: [folderID])
+        for path in skipped where leftOut.contains(where: { $0.covers(path) }) {
+          try db.execute(
+            sql: "DELETE FROM backupSkipped WHERE folderID = ? AND path = ?",
+            arguments: [folderID, path])
+        }
+      }
     }
   }
 
@@ -548,12 +575,14 @@ extension Store {
     }
   }
 
-  func bringBack(_ item: LeaveOut, folderID: Int64) throws {
+  @discardableResult
+  func bringBack(_ item: LeaveOut, folderID: Int64) throws -> Bool {
     let (kind, value) = Self.columns(item)
-    try database.write {
-      try $0.execute(
+    return try database.write { db in
+      try db.execute(
         sql: "DELETE FROM backupLeftOut WHERE folderID = ? AND kind = ? AND value = ?",
         arguments: [folderID, kind, value])
+      return db.changesCount > 0
     }
   }
 
@@ -745,7 +774,7 @@ extension Store {
     }
   }
 
-  func pendingBackupDeletions() throws -> [String] {
+  public func pendingBackupDeletions() throws -> [String] {
     try database.read {
       try String.fetchAll($0, sql: "SELECT tag FROM backupDeletion ORDER BY tag")
     }

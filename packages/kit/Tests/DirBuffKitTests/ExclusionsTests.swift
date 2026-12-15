@@ -45,6 +45,7 @@ import Testing
           root + "/.Trash", root + "/.cache", root + "/Library",
           root + "/Movies/TV/TV Library.tvlibrary",
           root + "/Music/Music/Music Library.musiclibrary",
+          root + "/Pictures/Photo Booth Library",
           root + "/Pictures/Photos Library.photoslibrary", root + "/left/out",
           root + "/skipped-folder", root + "/skipped.db",
         ].map(Exclusions.escaped))
@@ -71,15 +72,21 @@ import Testing
       excluded(home) == [
         "/data/me/Library", "/data/me/.Trash", "/data/me/.cache",
         "/data/me/Pictures/Photos Library.photoslibrary",
+        "/data/me/Pictures/Photo Booth Library",
         "/data/me/Music/Music/Music Library.musiclibrary",
         "/data/me/Movies/TV/TV Library.tvlibrary",
       ])
     #expect(excluded("/") == excluded(home))
-    #expect(excluded("/data/me/Pictures") == ["/data/me/Pictures/Photos Library.photoslibrary"])
+    #expect(
+      excluded("/data/me/Pictures") == [
+        "/data/me/Pictures/Photos Library.photoslibrary",
+        "/data/me/Pictures/Photo Booth Library",
+      ])
     #expect(excluded("/data/me/Music") == ["/data/me/Music/Music/Music Library.musiclibrary"])
     #expect(excluded("/data/me/Movies") == ["/data/me/Movies/TV/TV Library.tvlibrary"])
     #expect(excluded("/data/me/Pictures2").isEmpty)
     #expect(excluded("/data/me/Pictures/Photos Library.photoslibrary").isEmpty)
+    #expect(excluded("/data/me/Pictures/Photo Booth Library").isEmpty)
     #expect(excluded("/data/me/Library").isEmpty)
   }
 

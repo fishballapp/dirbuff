@@ -170,7 +170,7 @@ public struct LeftOutPageState: Sendable, Equatable {
     case .library: "Apps' own files and settings"
     case .bin: "Deleted items"
     case .cache: "App and tool caches"
-    case .photosLibrary, .musicLibrary, .tvLibrary: "Needs Full Disk Access"
+    case .photosLibrary, .photoBoothLibrary, .musicLibrary, .tvLibrary: "Needs Full Disk Access"
     }
   }
 }
@@ -178,7 +178,7 @@ public struct LeftOutPageState: Sendable, Equatable {
 extension BackupDefaults.HomeExclusion {
   fileprivate var isMediaLibrary: Bool {
     switch self {
-    case .photosLibrary, .musicLibrary, .tvLibrary: true
+    case .photosLibrary, .photoBoothLibrary, .musicLibrary, .tvLibrary: true
     case .library, .bin, .cache: false
     }
   }

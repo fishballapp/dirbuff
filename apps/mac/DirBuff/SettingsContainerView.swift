@@ -7,6 +7,7 @@ struct SettingsContainerView: View {
   @ObservedObject var updates: Updates
   var coordinator: WindowCoordinator
   @AppStorage(AppModel.showInMenuBarKey) private var showInMenuBar = true
+  @AppStorage(AppModel.allowCommandLineAccessKey) private var allowCommandLineAccess = false
   @AppStorage(Updates.getsDevBuildsKey) private var getsDevBuilds = false
   /// Protect with a Password… or Change Password…, while it's open.
   @State private var passwordSheet: BackupPasswordSheetState?
@@ -17,6 +18,7 @@ struct SettingsContainerView: View {
         openAtLogin: appModel.isLoginItemEnabled,
         openAtLoginRequiresApproval: appModel.loginItemNeedsApproval,
         showInMenuBar: showInMenuBar,
+        isCLIAccessEnabled: allowCommandLineAccess,
         shouldGetDevBuilds: getsDevBuilds,
         version: BuildInfo.version,
         canCheckForUpdates: updates.canCheck,
@@ -28,6 +30,10 @@ struct SettingsContainerView: View {
           passwordRemoval: appModel.passwordRemovalProgress)),
       onToggleOpenAtLogin: appModel.setOpenAtLogin,
       onToggleShowInMenuBar: { showInMenuBar = $0 },
+      onToggleCLIAccess: { isOn in
+        allowCommandLineAccess = isOn
+        if !isOn { appModel.onCLIAccessRevoked() }
+      },
       onToggleGetDevBuilds: { isOn in
         getsDevBuilds = isOn
         if isOn { updates.checkInBackground() }

@@ -7,11 +7,11 @@ import Testing
   @Test func homeExclusionsMatchOnlyFoldersStrictlyContainingEachTarget() {
     #expect(
       BackupDefaults.homeExclusions(inside: sampleHome, home: sampleHome).map(\.kind) == [
-        .library, .bin, .cache, .photosLibrary, .musicLibrary, .tvLibrary,
+        .library, .bin, .cache, .photosLibrary, .photoBoothLibrary, .musicLibrary, .tvLibrary,
       ])
     #expect(
       BackupDefaults.homeExclusions(inside: "\(sampleHome)/Pictures", home: sampleHome).map(\.kind)
-        == [.photosLibrary])
+        == [.photosLibrary, .photoBoothLibrary])
     #expect(
       BackupDefaults.homeExclusions(inside: "\(sampleHome)/Music", home: sampleHome).map(\.path)
         == ["\(sampleHome)/Music/Music/Music Library.musiclibrary"])
@@ -25,12 +25,16 @@ import Testing
         inside: "\(sampleHome)/Pictures/Photos Library.photoslibrary", home: sampleHome
       ).isEmpty)
     #expect(
+      BackupDefaults.homeExclusions(
+        inside: "\(sampleHome)/Pictures/Photo Booth Library", home: sampleHome
+      ).isEmpty)
+    #expect(
       BackupDefaults.homeExclusions(inside: "\(sampleHome)/Library", home: sampleHome).isEmpty)
     #expect(
       BackupDefaults.homeExclusions(inside: "\(sampleHome)/Documents", home: sampleHome).isEmpty)
     #expect(
       BackupDefaults.homeExclusions(inside: "/", home: sampleHome).map(\.kind) == [
-        .library, .bin, .cache, .photosLibrary, .musicLibrary, .tvLibrary,
+        .library, .bin, .cache, .photosLibrary, .photoBoothLibrary, .musicLibrary, .tvLibrary,
       ])
   }
 

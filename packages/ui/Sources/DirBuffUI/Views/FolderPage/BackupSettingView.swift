@@ -108,17 +108,3 @@ struct ShorterHistoryWords {
     "Older versions of \(folderName) are deleted from your Google Drive at the next daily upkeep, and can't be brought back."
   }
 }
-
-extension BackupHistory {
-  /// Whether it keeps fewer old versions than `other`: changing to it deletes some.
-  func keepsLess(than other: BackupHistory) -> Bool {
-    func reach(_ history: BackupHistory) -> Int {
-      switch history {
-      case .forever: 2
-      case .oneYear: 1
-      case .thirtyDays: 0
-      }
-    }
-    return reach(self) < reach(other)
-  }
-}

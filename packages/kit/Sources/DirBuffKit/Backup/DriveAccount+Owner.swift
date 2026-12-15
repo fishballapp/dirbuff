@@ -8,6 +8,8 @@ extension DriveAccount {
   public enum Failure: Error, Equatable {
     /// This Mac's backup is in another account's Drive: confirming this one would leave it.
     case backupInAnotherAccount
+    /// The signed-in Google account's email did not match the expected email being confirmed.
+    case unexpectedAccount(actual: String)
   }
 
   /// The account signed in, as Google says (`about.get`).
@@ -17,10 +19,20 @@ extension DriveAccount {
 
   /// **Start Backup** / **Done** on the sign-in sheet: the account signed in is the one to back
   /// up to from now on. Refused while this Mac's backup is in another account's Drive: that
-  /// takes Start a New Backup, which says what is left behind.
+  /// takes Start a New Backup, which says what is left behind. When `expectedEmail` is provided,
+  /// the signed-in account is verified against it from the same `about.get` response before saving.
   @discardableResult
-  public func confirmSignedInAccount() async throws -> BackupOwner {
+  public func confirmSignedInAccount(expectingEmail expectedEmail: String? = nil) async throws
+    -> BackupOwner
+  {
     let owner = try await signedInAccount()
+    if let expectedEmail {
+      guard !owner.email.isEmpty,
+        owner.email.caseInsensitiveCompare(expectedEmail) == .orderedSame
+      else {
+        throw Failure.unexpectedAccount(actual: owner.email)
+      }
+    }
     if let kept = try store.backupOwner(), kept.accountID != owner.accountID,
       try store.backupDriveFolders().repository != nil
     {

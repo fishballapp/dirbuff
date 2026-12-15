@@ -8,8 +8,18 @@ public enum Disposal: String, Sendable, Codable {
 public struct TemporarySettings: Sendable, Equatable {
   /// The age a new folder starts with.
   public static let defaultMaxAgeDays = 90
+  /// Bounds enforced by both the Settings UI and the CLI.
+  public static let ageDaysRange = 1...3650
+  /// Bytes per decimal gigabyte, matching Finder and the Size rule's pop-up.
+  public static let bytesPerGigabyte: Int64 = 1_000_000_000
+  /// Bounds for the Size rule in whole gigabytes.
+  public static let sizeLimitGigabytesRange = 1...100_000
+  /// Bounds for the Size rule in bytes.
+  public static let sizeLimitBytesRange: ClosedRange<Int64> =
+    Int64(sizeLimitGigabytesRange.lowerBound) * bytesPerGigabyte...Int64(
+      sizeLimitGigabytesRange.upperBound) * bytesPerGigabyte
   /// The size the Size rule starts with when the folder has none yet.
-  public static let defaultSizeLimit: Int64 = 10_000_000_000
+  public static let defaultSizeLimit: Int64 = 10 * bytesPerGigabyte
 
   public var rule: Rule
   /// The Age rule's days: an item goes once it hasn't arrived or changed for this long. Kept while

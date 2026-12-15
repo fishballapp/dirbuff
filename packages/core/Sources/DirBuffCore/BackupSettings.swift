@@ -7,6 +7,19 @@ public enum BackupHistory: String, Sendable, Codable, CaseIterable {
   case forever
   case oneYear
   case thirtyDays
+
+  /// Whether this history keeps fewer old versions than `other`: changing to it deletes some at
+  /// the next daily upkeep.
+  public func keepsLess(than other: BackupHistory) -> Bool {
+    func reach(_ history: BackupHistory) -> Int {
+      switch history {
+      case .forever: 2
+      case .oneYear: 1
+      case .thirtyDays: 0
+      }
+    }
+    return reach(self) < reach(other)
+  }
 }
 
 /// A Backup folder's one setting.
@@ -92,6 +105,7 @@ public enum BackupDefaults {
     case cache = ".cache"
     /// The media libraries macOS keeps from an app without Full Disk Access.
     case photosLibrary = "Pictures/Photos Library.photoslibrary"
+    case photoBoothLibrary = "Pictures/Photo Booth Library"
     case musicLibrary = "Music/Music/Music Library.musiclibrary"
     case tvLibrary = "Movies/TV/TV Library.tvlibrary"
 

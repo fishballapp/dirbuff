@@ -3,9 +3,14 @@ import Foundation
 
 /// Facts about the Mac a run depends on.
 public enum System {
-  struct Capacity {
-    var available: Int64
-    var total: Int64
+  public struct Capacity: Sendable, Equatable {
+    public var available: Int64
+    public var total: Int64
+
+    public init(available: Int64, total: Int64) {
+      self.available = available
+      self.total = total
+    }
   }
 
   enum Failure: Error {
@@ -15,7 +20,7 @@ public enum System {
 
   /// `volumeAvailableCapacityForImportantUsageKey` would read 0 on exFAT and FAT32, so the
   /// Automatic rule would clear every Temporary folder on a USB stick.
-  static func capacity(of url: URL) throws -> Capacity {
+  public static func capacity(of url: URL) throws -> Capacity {
     let values = try url.resourceValues(forKeys: [
       .volumeAvailableCapacityKey, .volumeTotalCapacityKey,
     ])

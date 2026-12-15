@@ -138,6 +138,18 @@ public struct BackupBuff: BuffModule {
     try store.putOnBackup(folderID: folderID, settings: defaultSettings, now: now)
   }
 
+  /// Puts Backup on with `settings` and initial `leftOut` items in one atomic transaction, so the
+  /// first backup never starts uploading excluded files.
+  public func putOn(
+    folderID: Int64, settings: BackupSettings, leftOut: [LeaveOut],
+    updatingHistory: Bool = true, now: Date = Date()
+  ) throws {
+    let validated = try leftOut.map(Self.validated)
+    try store.putOnBackup(
+      folderID: folderID, settings: settings, leftOut: validated,
+      updatingHistory: updatingHistory, now: now)
+  }
+
   /// A shorter history takes effect at the folder's next forget.
   public func save(_ settings: BackupSettings, folderID: Int64, now: Date = Date()) throws {
     try store.saveBackupSettings(settings, folderID: folderID)
@@ -500,8 +512,61 @@ public struct BackupBuff: BuffModule {
     }
   }
 
+  /// Dry-run of the exact exclusion walk Backup runs, without touching Google Drive. Fails when
+  /// the folder root itself cannot be opened, and reports any unreadable subdirectories so a
+  /// caller never mistakes an unreadable tree for an empty exclusion list.
+  public func previewExclusions(at folderURL: URL, leftOut: [LeaveOut]) async throws
+    -> BackupExclusionPreview
+  {
+    let validated = try leftOut.map(Self.validated)
+    let resolved = try Engine.validatedFolderURL(folderURL)
+    let root = resolved.path
+    let descriptor = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard descriptor >= 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+    }
+    close(descriptor)
+    let canonicalHome = try canonicalPath(of: home)
+    let exclusions = try await Self.scan(
+      root, leftOut: validated, home: canonicalHome, own: canonicalOwnFolders)
+    let walkedAt = Date()
+    let walk = BackupWalk(exclusions.found, root: root, walkedAt: walkedAt)
+    let unreadable = exclusions.found.unreadableDirectories.map { path in
+      BackupDefaults.isPath(path, inside: root)
+        ? String(path.dropFirst(BackupDefaults.trimmedPath(root).count).drop { $0 == "/" })
+        : path
+    }
+    .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    let homeDefaults = BackupDefaults.homeExclusions(inside: root, home: canonicalHome).map {
+      kind, fullPath in
+      BackupExclusionPreview.HomeDefault(
+        kind: kind,
+        relativePath: String(
+          fullPath.dropFirst(BackupDefaults.trimmedPath(root).count).drop { $0 == "/" }))
+    }
+    let ownInside = canonicalOwnFolders.filter { ownPath in
+      BackupDefaults.isPath(ownPath, inside: root)
+        && !BackupDefaults.homeExclusions(inside: root, home: canonicalHome).contains {
+          BackupDefaults.isPath(ownPath, equalToOrInside: $0.path)
+        }
+    }.map { fullPath in
+      String(fullPath.dropFirst(BackupDefaults.trimmedPath(root).count).drop { $0 == "/" })
+    }
+    return BackupExclusionPreview(
+      folderPath: root,
+      walkedAt: walkedAt,
+      walk: walk,
+      homeDefaults: homeDefaults,
+      ownFolders: ownInside,
+      userLeftOut: validated,
+      unreadableDirectoryCount: unreadable.count,
+      unreadableDirectorySamples: Array(unreadable.prefix(BackupWalk.storedPathLimit)))
+  }
+
   /// Lenient, unlike `leaveOut`: whatever an earlier version stored can always be brought back.
-  public func bringBack(_ item: LeaveOut, folderID: Int64) throws {
+  /// Returns whether a matching entry existed and was removed.
+  @discardableResult
+  public func bringBack(_ item: LeaveOut, folderID: Int64) throws -> Bool {
     try store.bringBack(Self.normalised(item), folderID: folderID)
   }
 
@@ -742,5 +807,42 @@ extension RunProgress {
       folderID: folderID, itemsDone: Int(progress.filesDone), itemsTotal: Int(progress.totalFiles),
       bytesDone: Int64(progress.bytesDone), bytesTotal: Int64(progress.totalBytes),
       current: progress.currentFiles.first.map { URL(fileURLWithPath: $0).lastPathComponent })
+  }
+}
+
+/// What a dry-run exclusion scan of a folder found, without touching Google Drive.
+public struct BackupExclusionPreview: Sendable, Equatable {
+  public struct HomeDefault: Sendable, Equatable {
+    public var kind: BackupDefaults.HomeExclusion
+    public var relativePath: String
+
+    public init(kind: BackupDefaults.HomeExclusion, relativePath: String) {
+      self.kind = kind
+      self.relativePath = relativePath
+    }
+  }
+
+  public var folderPath: String
+  public var walkedAt: Date
+  public var walk: BackupWalk
+  public var homeDefaults: [HomeDefault]
+  public var ownFolders: [String]
+  public var userLeftOut: [LeaveOut]
+  public var unreadableDirectoryCount: Int
+  public var unreadableDirectorySamples: [String]
+
+  public init(
+    folderPath: String, walkedAt: Date, walk: BackupWalk, homeDefaults: [HomeDefault],
+    ownFolders: [String], userLeftOut: [LeaveOut], unreadableDirectoryCount: Int,
+    unreadableDirectorySamples: [String]
+  ) {
+    self.folderPath = folderPath
+    self.walkedAt = walkedAt
+    self.walk = walk
+    self.homeDefaults = homeDefaults
+    self.ownFolders = ownFolders
+    self.userLeftOut = userLeftOut
+    self.unreadableDirectoryCount = unreadableDirectoryCount
+    self.unreadableDirectorySamples = unreadableDirectorySamples
   }
 }

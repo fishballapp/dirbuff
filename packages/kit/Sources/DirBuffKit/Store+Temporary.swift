@@ -27,24 +27,42 @@ extension Store {
   }
 
   /// Puts Temporary on with `settings`, or, on a folder that wears it already (paused by the
-  /// licence too), keeps its settings and unpauses it. Either way its runs count from `now`.
-  func putOnTemporary(folderID: Int64, settings: TemporarySettings, now: Date) throws {
+  /// licence too), keeps its settings and unpauses it unless `replacingSettings` is true. Either
+  /// way its runs count from `now`.
+  func putOnTemporary(
+    folderID: Int64, settings: TemporarySettings, replacingSettings: Bool = false, now: Date
+  ) throws {
+    let conflictUpdate =
+      replacingSettings
+      ? """
+      pausedByLicence = 0,
+      lastRunAt = :now,
+      rule = :rule,
+      maxAgeDays = :maxAgeDays,
+      sizeLimit = :sizeLimit,
+      disposal = :disposal
+      """
+      : "pausedByLicence = 0, lastRunAt = :now"
     try database.write {
       try $0.execute(
         sql: """
           INSERT INTO temporary (folderID, rule, maxAgeDays, sizeLimit, disposal, lastRunAt)
           VALUES (:id, :rule, :maxAgeDays, :sizeLimit, :disposal, :now)
-          ON CONFLICT (folderID) DO UPDATE SET pausedByLicence = 0, lastRunAt = :now
+          ON CONFLICT (folderID) DO UPDATE SET \(conflictUpdate)
           """,
         arguments: Self.arguments(settings, folderID: folderID, now: now))
     }
   }
 
   /// Choosing Empty on restart also counts the folder's runs from `now`, so a restart before the
-  /// choice clears nothing (the CASE reads the old rule).
-  func saveTemporarySettings(_ settings: TemporarySettings, folderID: Int64, now: Date) throws {
-    try database.write {
-      try $0.execute(
+  /// choice clears nothing (the CASE reads the old rule). Returns whether the folder wears
+  /// Temporary.
+  @discardableResult
+  func saveTemporarySettings(_ settings: TemporarySettings, folderID: Int64, now: Date) throws
+    -> Bool
+  {
+    try database.write { db in
+      try db.execute(
         sql: """
           UPDATE temporary SET
             lastRunAt = CASE WHEN :rule = 'emptyOnRestart' AND rule != :rule THEN :now
@@ -53,6 +71,7 @@ extension Store {
           WHERE folderID = :id
           """,
         arguments: Self.arguments(settings, folderID: folderID, now: now))
+      return db.changesCount > 0
     }
   }
 

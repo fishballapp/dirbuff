@@ -23,18 +23,56 @@ public struct Engine: Sendable {
     case folderAlreadyAdded
     /// The folder chosen to locate a missing one is in the Bin.
     case folderInBin
+    /// The path is a file, a package (`.app`, `.photoslibrary`) or otherwise not a plain folder.
+    case notADirectory
+  }
+
+  /// Resolves symlinks and checks that `url` is an existing plain folder (not a file, package or
+  /// item inside a Bin).
+  public static func validatedFolderURL(_ url: URL) throws -> URL {
+    let target: URL
+    let values: URLResourceValues
+    do {
+      let initial = try url.resourceValues(
+        forKeys: [.canonicalPathKey, .isSymbolicLinkKey, .isDirectoryKey, .isPackageKey])
+      if initial.isSymbolicLink == true {
+        guard let resolvedCString = realpath(url.path, nil) else {
+          let code = POSIXErrorCode(rawValue: errno)
+          if code == .ENOENT || code == .ENOTDIR { throw Failure.folderMissing }
+          throw POSIXError(code ?? .EIO)
+        }
+        defer { free(resolvedCString) }
+        let resolved = URL(fileURLWithPath: String(cString: resolvedCString))
+        values = try resolved.resourceValues(
+          forKeys: [.canonicalPathKey, .isDirectoryKey, .isPackageKey])
+        target = URL(fileURLWithPath: values.canonicalPath ?? resolved.path)
+      } else {
+        values = initial
+        target = URL(fileURLWithPath: initial.canonicalPath ?? url.path)
+      }
+    } catch let failure as Failure {
+      throw failure
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+      throw Failure.folderMissing
+    }
+    guard values.isDirectory == true, values.isPackage != true else {
+      throw Failure.notADirectory
+    }
+    guard !Self.isInBin(target.path) else { throw Failure.folderInBin }
+    return target
   }
 
   /// Adds a folder to DirBuff, wearing nothing. A protected folder can be added too; Temporary
   /// refuses it. If already added, returns the existing record.
   public func add(_ folder: URL, now: Date = Date()) throws -> Folder {
-    let canonical = try canonicalPath(of: folder)
+    let resolved = try Self.validatedFolderURL(folder)
+    let canonical = resolved.path
     if let existing = try store.folder(path: canonical) {
       return existing
     }
     return try store.insert(
       Folder(
-        bookmark: try folder.bookmarkData(),
+        bookmark: try resolved.bookmarkData(),
         path: canonical,
         createdAt: now
       ))
@@ -52,16 +90,16 @@ public struct Engine: Sendable {
     guard var folder = try store.folder(id: folderID) else {
       throw Failure.folderNotFound(id: folderID)
     }
-    if try store.temporaryWear(folderID: folderID) != nil, System.isProtected(url) {
+    let resolved = try Self.validatedFolderURL(url)
+    if try store.temporaryWear(folderID: folderID) != nil, System.isProtected(resolved) {
       throw Failure.protectedFolder
     }
-    let path = try canonicalPath(of: url)
-    guard !Self.isInBin(path) else { throw Failure.folderInBin }
+    let path = resolved.path
     guard try store.folder(path: path).map({ $0.id == folderID }) ?? true else {
       throw Failure.folderAlreadyAdded
     }
     folder.path = path
-    folder.bookmark = try url.bookmarkData()
+    folder.bookmark = try resolved.bookmarkData()
     folder.missingSince = nil
     try store.save(folder)
   }

@@ -18,7 +18,9 @@ func settingsPreviews() -> [Preview] {
     ),
     (
       "settings-licensed-dev-builds",
-      AnyView(SettingsView(state: Samples.settings(.licensed, shouldGetDevBuilds: true))),
+      AnyView(
+        SettingsView(
+          state: Samples.settings(.licensed, isCLIAccessEnabled: true, shouldGetDevBuilds: true))),
       nil
     ),
     (
@@ -61,10 +63,13 @@ func settingsPreviews() -> [Preview] {
 }
 
 extension Samples {
-  static func settings(_ licence: Licence, shouldGetDevBuilds: Bool = false) -> SettingsState {
+  static func settings(
+    _ licence: Licence, isCLIAccessEnabled: Bool = false, shouldGetDevBuilds: Bool = false
+  ) -> SettingsState {
     SettingsState(
       openAtLogin: true, openAtLoginRequiresApproval: false, showInMenuBar: true,
-      shouldGetDevBuilds: shouldGetDevBuilds, version: "0.1.3 (2126)", licence: licence,
+      isCLIAccessEnabled: isCLIAccessEnabled, shouldGetDevBuilds: shouldGetDevBuilds,
+      version: "0.1.3 (2126)", licence: licence,
       licenceKey: "DIRBUFF-9AD0419A-553D-4FB1-A8C2-F40AE9E63D8D")
   }
 }

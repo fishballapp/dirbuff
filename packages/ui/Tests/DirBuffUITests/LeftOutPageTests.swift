@@ -97,7 +97,7 @@ private func found(_ count: Int, prefix: String = "f") -> BackupWalk.Found {
       buildFolders: found(3))
     let state = try page(path: home, walk: walk)
     #expect(state.groups.map(\.kind) == [.onlyInICloud, .homeDefaults, .caches, .buildFolders])
-    #expect(state.groups.map(\.countLabel) == ["1 item", "6 items", "2 folders", "3 folders"])
+    #expect(state.groups.map(\.countLabel) == ["1 item", "7 items", "2 folders", "3 folders"])
     #expect(state.groups.map(\.isExpandedAtFirst) == [true, true, false, false])
     #expect(state.groups[0].subline == "Download it in Finder to include it in the next backup.")
     #expect(
@@ -111,15 +111,18 @@ private func found(_ count: Int, prefix: String = "f") -> BackupWalk.Found {
     #expect(group.hasWhy)
     #expect(
       group.entries.map(\.title) == [
-        "Library", "Bin", ".cache", "Photos Library.photoslibrary", "Music Library.musiclibrary",
-        "TV Library.tvlibrary",
+        "Library", "Bin", ".cache", "Photos Library.photoslibrary", "Photo Booth Library",
+        "Music Library.musiclibrary", "TV Library.tvlibrary",
       ])
     #expect(
-      group.entries.map(\.parent) == ["", ".Trash", "", "Pictures", "Music/Music", "Movies/TV"])
+      group.entries.map(\.parent) == [
+        "", ".Trash", "", "Pictures", "Pictures", "Music/Music", "Movies/TV",
+      ])
     #expect(
       group.entries.map(\.why) == [
         "Apps' own files and settings", "Deleted items", "App and tool caches",
         "Needs Full Disk Access", "Needs Full Disk Access", "Needs Full Disk Access",
+        "Needs Full Disk Access",
       ])
     #expect(group.fold(isShowingAll: false) == .flat)
   }
@@ -137,11 +140,11 @@ private func found(_ count: Int, prefix: String = "f") -> BackupWalk.Found {
   /// While the folder is on this Mac, a default that isn't there isn't listed, so every Finder
   /// button works; while it isn't, each is listed by where it would be, with no Finder button.
   @Test func homesDefaultsAreListedAsTheyAreOnDisk() throws {
-    let available = try page(path: home, pathExists: { $0.hasSuffix("Library") })
+    let available = try page(path: home, pathExists: { $0.hasSuffix("/Library") })
     #expect(available.groups.first?.entries.map(\.title) == ["Library"])
     #expect(available.groups.first?.entries.first?.revealPath == "\(home)/Library")
     let missing = try page(path: home, problem: .missing, pathExists: { _ in false })
-    #expect(missing.groups.first?.entries.count == 6)
+    #expect(missing.groups.first?.entries.count == 7)
     #expect(missing.groups.first?.entries.allSatisfy { $0.revealPath == nil } == true)
   }
 
@@ -165,7 +168,8 @@ private func found(_ count: Int, prefix: String = "f") -> BackupWalk.Found {
     #expect(asked.contains("\(home)/a.zip"))
     #expect(asked.contains("\(home)/cache"))
     #expect(asked.contains("\(home)/Library"))
-    #expect(asked.count == 8)
+    #expect(asked.contains("\(home)/Pictures/Photo Booth Library"))
+    #expect(asked.count == 9)
     let unplugged = leftOutReport(
       path: home, status: BackupStatus(lastRunAt: now, walk: walk), problem: .unreachable)
     #expect(LeftOutPageState.pathsToCheck(unplugged, home: home, binName: "Bin").isEmpty)

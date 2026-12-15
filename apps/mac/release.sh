@@ -96,7 +96,18 @@ fi
 
 # 4. Deep code sign verification
 echo "--> Verifying code signature of DirBuff.app and embedded components..."
+if [[ ! -x "$APP_PATH/Contents/Helpers/restic" ]]; then
+  echo "Error: Exported DirBuff.app is missing Contents/Helpers/restic" >&2
+  exit 1
+fi
+if [[ ! -x "$APP_PATH/Contents/Helpers/dirbuff" ]]; then
+  echo "Error: Exported DirBuff.app is missing Contents/Helpers/dirbuff" >&2
+  exit 1
+fi
 codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+codesign --verify --strict "$APP_PATH/Contents/Helpers/restic"
+codesign --verify --strict "$APP_PATH/Contents/Helpers/dirbuff"
+codesign -dv "$APP_PATH/Contents/Helpers/dirbuff" 2>&1 | grep -E "Identifier|flags|Timestamp"
 
 # 5. Notarise App
 echo "--> Creating app zip for notarisation..."

@@ -44,11 +44,11 @@ extension NSOpenPanel {
 /// Refuses, when Leave Out is clicked, anything that isn't strictly inside the folder or that a
 /// backup couldn't leave out, so the panel stays open and says why.
 private final class LeaveOutValidator: NSObject, NSOpenSavePanelDelegate {
-  private let root: String
+  private let folderURL: URL
   private let folderName: String
 
   init(folderURL: URL, folderName: String) throws {
-    root = try Self.resolvedCanonicalPath(of: folderURL)
+    self.folderURL = folderURL
     self.folderName = folderName
   }
 
@@ -58,53 +58,22 @@ private final class LeaveOutValidator: NSObject, NSOpenSavePanelDelegate {
 
   /// The item as a path inside the folder, or an error in words for the panel to show.
   func leaveOut(for url: URL) throws -> LeaveOut {
-    let itemPath = try Self.pathKeepingLastLink(of: url)
-    let isInside = BackupDefaults.isPath(itemPath, inside: root)
-    // A link inside the folder that points at it is an item of its own; the folder, by any path
-    // to it, isn't.
-    if BackupDefaults.trimmedPath(itemPath) == root
-      || (!isInside && (try? Self.resolvedCanonicalPath(of: url)) == root)
-    {
-      throw Self.refusal(
-        "You can't leave out \(folderName) itself. Choose files or folders inside it, or take Backup off \(folderName)."
-      )
-    }
-    guard isInside else {
-      throw Self.refusal(
-        "\(url.lastPathComponent) isn't inside \(folderName). Choose files or folders inside \(folderName)."
-      )
-    }
-    let relativePath = String(
-      BackupDefaults.trimmedPath(itemPath).dropFirst(root == "/" ? 1 : root.count + 1))
     do {
-      return try LeaveOut.path(relativePath).validated()
-    } catch {
-      throw Self.refusal(Self.words(error))
+      return try LeaveOutPath.resolve(url, inside: folderURL, folderName: folderName)
+    } catch LeaveOutPath.Failure.isFolderItself(let name) {
+      throw Self.refusal(
+        "You can't leave out \(name) itself. Choose files or folders inside it, or take Backup off \(name)."
+      )
+    } catch LeaveOutPath.Failure.outsideFolder(let itemName, let name) {
+      throw Self.refusal(
+        "\(itemName) isn't inside \(name). Choose files or folders inside \(name).")
+    } catch LeaveOutPath.Failure.doesNotExist {
+      throw Self.refusal("That file or folder could not be found.")
+    } catch LeaveOutPath.Failure.validation(let validationError) {
+      throw Self.refusal(
+        backupErrorWords(BackupBuff.Failure(validationError))
+          ?? "That file or folder can't be left out.")
     }
-  }
-
-  /// Resolves every symlink along a directory path (including its own final component, such as
-  /// `/var` -> `/private/var`) and returns its exact on-disk casing.
-  private static func resolvedCanonicalPath(of url: URL) throws -> String {
-    guard let resolved = realpath(url.path, nil) else {
-      return try canonicalPath(of: url)
-    }
-    defer { free(resolved) }
-    return try canonicalPath(of: URL(fileURLWithPath: String(cString: resolved)))
-  }
-
-  /// The item's canonical path with its own name unresolved and in exact on-disk casing: a symlink
-  /// is left out as the link, as restic backs it up, not as what it points to, and `.nameKey`
-  /// reads the link's own on-disk spelling even if typed in another case via `⌘⇧G`.
-  private static func pathKeepingLastLink(of url: URL) throws -> String {
-    let parent = try resolvedCanonicalPath(of: url.deletingLastPathComponent())
-    let name = (try? url.resourceValues(forKeys: [.nameKey]).name) ?? url.lastPathComponent
-    return BackupDefaults.joining(parent, relativePath: name)
-  }
-
-  /// Said as Backup says it when the leave-out is saved.
-  private static func words(_ error: LeaveOutValidationError) -> String {
-    backupErrorWords(BackupBuff.Failure(error)) ?? "That file or folder can't be left out."
   }
 
   private static func refusal(_ message: String) -> NSError {

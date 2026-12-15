@@ -14,7 +14,11 @@ extension AppModel {
   /// whether the backup has a password, and each Backup folder's latest backups.
   func refreshBackupSurfaces() async {
     isSignedInToGoogle = (try? await googleSignIn.isSignedIn()) ?? false
-    if !isSignedInToGoogle { googleAccount = nil }
+    if !isSignedInToGoogle {
+      googleAccountReadTask?.cancel()
+      googleAccountReadTask = nil
+      googleAccount = nil
+    }
     let backup = backup
     let store = engine.store
     let ids = reports.filter { $0.backupWear != nil }.compactMap(\.folder.id)
@@ -27,7 +31,20 @@ extension AppModel {
     }.value
     backupAttempts = read.0
     isBackupPasswordProtected = read.1
-    if isSignedInToGoogle, googleAccount == nil { await readGoogleAccount() }
+    // Read the Google email off the refresh critical path so startup readiness and CLI mutations
+    // never block on Drive network retries when offline or on a slow connection.
+    if isSignedInToGoogle, googleAccount == nil, googleAccountReadTask == nil {
+      googleAccountReadTask = Task { [weak self] in
+        guard let self else { return }
+        await self.readGoogleAccount()
+        self.googleAccountReadTask = nil
+        if self.isSignedInToGoogle {
+          AddBuffHost.shared.backupAccount =
+            !self.isAwaitingAccountConfirmation()
+            ? (try? self.engine.store.backupOwner()?.email) ?? self.googleAccount : nil
+        }
+      }
+    }
     // A buff dropped on a tile gets its card; Backup only once there is an account to name.
     AddBuffHost.shared.backupAccount =
       isSignedInToGoogle && !isAwaitingAccountConfirmation()
@@ -38,7 +55,9 @@ extension AppModel {
   /// surfaces say "your Google Drive" until the next refresh asks again.
   func readGoogleAccount() async {
     do {
-      googleAccount = try await DriveClient(tokens: googleSignIn).about().email
+      let email = try await DriveClient(tokens: googleSignIn).about().email
+      guard !Task.isCancelled, isSignedInToGoogle else { return }
+      googleAccount = email
     } catch {
       logger.info(
         "Couldn't read the Google account: \(backupErrorLogSummary(error), privacy: .public)")
@@ -358,7 +377,8 @@ extension AppModel {
         _ onStarted: @escaping @Sendable () async -> Void
       ) async throws -> Void
   ) async -> PasswordChangeResult {
-    guard passwordChangeTask == nil, !isBackupPausedForUpdate else { return .cancelled }
+    guard passwordChangeTask == nil, !isBackupPausedForPasswordChange, !isBackupPausedForUpdate
+    else { return .cancelled }
     isBackupPausedForPasswordChange = true
     scheduler?.afterChange.pause()
     defer {

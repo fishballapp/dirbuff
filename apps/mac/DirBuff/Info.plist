@@ -36,6 +36,8 @@
     </array>
     <key>DirBuffReleaseDate</key>
     <string>$(DIRBUFF_RELEASE_DATE)</string>
+    <key>DirBuffCLIProtocolVersion</key>
+    <integer>1</integer>
     <key>DirBuffPolarAPI</key>
     <string>$(DIRBUFF_POLAR_API)</string>
     <key>DirBuffPolarOrganizationID</key>

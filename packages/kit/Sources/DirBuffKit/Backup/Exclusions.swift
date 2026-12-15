@@ -23,6 +23,9 @@ struct Exclusions: Equatable {
     var caches: [String] = []
     /// Folders named in `BackupDefaults.buildFolderNames`.
     var buildFolders: [String] = []
+    /// Subdirectories the walk could not open (permissions, TCC), so previews never mistake an
+    /// unreadable subtree for an empty one.
+    var unreadableDirectories: [String] = []
   }
 
   /// `folder`, `home` and `own` (DirBuff's own folders, left out wherever they are) are canonical
@@ -141,7 +144,11 @@ struct Exclusions: Equatable {
     while let directory = pending.popLast() {
       guard !isCancelled() else { break }
       let mayHoldPaths = pathParents.contains(BackupDefaults.trimmedPath(directory))
-      for entry in entries(in: directory, buffer: buffer) {
+      guard let listed = listEntries(in: directory, buffer: buffer) else {
+        found.unreadableDirectories.append(directory)
+        continue
+      }
+      for entry in listed {
         let path = { BackupDefaults.joining(directory, relativePath: entry.name) }
         let isLeftOutByPath = mayHoldPaths && paths.contains(path())
         if isLeftOutByPath || names.contains(entry.name) {
@@ -211,8 +218,15 @@ struct Exclusions: Equatable {
   /// The entries of `directory`: name, type, flags and extended flags together, one call for each
   /// `listingSize` of them. What can't be read is left out, as `fts` does.
   static func entries(in directory: String, buffer: UnsafeMutableRawPointer) -> [Entry] {
+    listEntries(in: directory, buffer: buffer) ?? []
+  }
+
+  /// Like `entries(in:buffer:)`, returning nil when `directory` itself cannot be opened.
+  private static func listEntries(in directory: String, buffer: UnsafeMutableRawPointer)
+    -> [Entry]?
+  {
     let descriptor = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    guard descriptor >= 0 else { return [] }
+    guard descriptor >= 0 else { return nil }
     defer { close(descriptor) }
     var request = attrlist()
     request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)

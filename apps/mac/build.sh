@@ -47,9 +47,20 @@ PRODUCTS_DIR="$DERIVED_DATA/Build/Products/Release"
 cp -R "$PRODUCTS_DIR/DirBuff.app" "$OUT_DIR/DirBuff.app"
 
 echo "4. Verifying codesign signature and entitlements..."
+if [[ ! -x "$OUT_DIR/DirBuff.app/Contents/Helpers/restic" ]]; then
+    echo "error: bundled restic helper missing at $OUT_DIR/DirBuff.app/Contents/Helpers/restic" >&2
+    exit 1
+fi
+if [[ ! -x "$OUT_DIR/DirBuff.app/Contents/Helpers/dirbuff" ]]; then
+    echo "error: bundled dirbuff CLI missing at $OUT_DIR/DirBuff.app/Contents/Helpers/dirbuff" >&2
+    exit 1
+fi
 codesign -dv --verbose=2 "$OUT_DIR/DirBuff.app"
 codesign --verify --deep --strict "$OUT_DIR/DirBuff.app"
+codesign --verify --strict "$OUT_DIR/DirBuff.app/Contents/Helpers/restic"
 codesign -dv "$OUT_DIR/DirBuff.app/Contents/Helpers/restic" 2>&1 | grep -E "Identifier|flags|Timestamp"
+codesign --verify --strict "$OUT_DIR/DirBuff.app/Contents/Helpers/dirbuff"
+codesign -dv "$OUT_DIR/DirBuff.app/Contents/Helpers/dirbuff" 2>&1 | grep -E "Identifier|flags|Timestamp"
 
 echo "=========================================================="
 echo " Build and signature verification successful!"
