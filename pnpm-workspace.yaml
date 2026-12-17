@@ -3,6 +3,8 @@ packages:
 autoInstallPeers: true
 strictPeerDependencies: false
 minimumReleaseAge: 10080
+catalogMode: strict
+cleanupUnusedCatalogs: true
 minimumReleaseAgeExclude:
   - "@baymutt/*"
 overrides:
@@ -10,13 +12,10 @@ overrides:
 allowBuilds:
   "@biomejs/biome": true
 catalog:
-  mode: strict
-  unused: prune
-  entries:
-    "@baymutt/varlock-plugin": ^0.12.0
-    "@biomejs/biome": ^2.6.9
-    "@types/node": ^26.6.11
-    effect: 4.2.1
-    typescript: ~7.0.2
-    varlock: ^1.25.0
-    vitest: ^5.1.2
+  "@baymutt/varlock-plugin": ^0.12.0
+  "@biomejs/biome": ^2.6.9
+  "@types/node": ^26.6.11
+  effect: 4.2.1
+  typescript: ~7.0.2
+  varlock: ^1.25.0
+  vitest: ^5.1.2
